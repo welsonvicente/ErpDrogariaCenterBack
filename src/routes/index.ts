@@ -9,6 +9,7 @@ import despesaRoutes from './despesa.routes';
 import estoqueRoutes from './estoque.routes';
 import organizacaoRoutes from './organizacao.routes';
 import perfilRoutes from './perfil.routes';
+import pontoRoutes from './ponto.routes';
 import registroRoutes from './registro.routes';
 import usuarioRoutes from './usuario.routes';
 
@@ -24,6 +25,7 @@ router.use('/despesas', despesaRoutes);
 router.use('/estoque', estoqueRoutes);
 router.use('/criticas-pedido', criticaPedidoRoutes);
 router.use('/perfil', perfilRoutes);
+router.use('/ponto', pontoRoutes);
 router.use('/organizacao', organizacaoRoutes);
 router.use('/cartazes', cartazRoutes);
 router.use('/armazenamento', armazenamentoAppRoutes);

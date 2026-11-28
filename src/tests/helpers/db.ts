@@ -23,6 +23,12 @@ export async function resetDb() {
       estoque_historico,
       estoque_config,
       criticas_pedido,
+      ponto_registros,
+      ponto_desafios,
+      ponto_terminais,
+      ponto_biometrias,
+      ponto_colaboradores,
+      ponto_config,
       organizacoes
     RESTART IDENTITY CASCADE
   `);

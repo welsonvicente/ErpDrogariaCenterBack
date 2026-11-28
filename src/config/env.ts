@@ -37,6 +37,13 @@ export const env = {
   logLevel: process.env.LOG_LEVEL ?? 'info',
 
   /**
+   * Chave que cifra as biometrias do controle de ponto (modelo do rosto, chave da digital). Opcional: sem
+   * ela, deriva do JWT_SECRET (ver utils/cifra.ts). Em produção, defina uma própria e guarde-a com cuidado —
+   * perdê-la torna as biometrias ilegíveis (as pessoas teriam que se cadastrar de novo).
+   */
+  biometriaChave: process.env.BIOMETRIA_CHAVE || null,
+
+  /**
    * Opcional — só é preciso pra "buscar imagem automaticamente" na
    * ferramenta de Cartazes. Sem essa chave, a busca automática simplesmente
    * fica indisponível (usuário cai no fluxo manual de enviar foto), o resto
