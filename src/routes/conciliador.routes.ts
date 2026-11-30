@@ -1,0 +1,23 @@
+import express, { Router } from 'express';
+import { ConciliadorController } from '../controllers/ConciliadorController';
+import { authenticate, requireGerente } from '../middlewares/authMiddleware';
+import { LIMITE_ARQUIVO_BYTES } from '../services/ConciliadorService';
+import { asyncHandler } from '../utils/asyncHandler';
+
+const router = Router();
+
+// Vendas, recebimentos e fechamento de caixa são dado financeiro da gestão: só ADMIN/GERENTE.
+router.use(authenticate, requireGerente);
+
+router.get('/sessao', asyncHandler(ConciliadorController.obterSessao));
+router.put('/sessao', asyncHandler(ConciliadorController.salvarSessao));
+router.delete('/sessao', asyncHandler(ConciliadorController.removerSessao));
+
+router.get('/arquivos', asyncHandler(ConciliadorController.listarArquivos));
+// O arquivo vai cru no corpo (qualquer content-type que não seja JSON), até o limite do serviço.
+router.put('/arquivos/:chave', express.raw({ type: () => true, limit: LIMITE_ARQUIVO_BYTES }), asyncHandler(ConciliadorController.guardarArquivo));
+router.get('/arquivos/:chave', asyncHandler(ConciliadorController.baixarArquivo));
+router.delete('/arquivos/:chave', asyncHandler(ConciliadorController.removerArquivo));
+router.delete('/arquivos', asyncHandler(ConciliadorController.removerTodosArquivos));
+
+export default router;

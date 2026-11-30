@@ -5,6 +5,7 @@ import { ArmazenamentoApp } from '../models/ArmazenamentoApp';
 import { ArquivoCartaz } from '../models/ArquivoCartaz';
 import { ArquivoImportado } from '../models/ArquivoImportado';
 import { Categoria } from '../models/Categoria';
+import { ConciliadorArquivo, ConciliadorSessao } from '../models/Conciliador';
 import { CriticaPedido } from '../models/CriticaPedido';
 import { PontoBiometria, PontoColaborador, PontoConfig, PontoDesafio, PontoRegistro, PontoTerminal } from '../models/Ponto';
 import { Despesa } from '../models/Despesa';
@@ -40,6 +41,6 @@ export const AppDataSource = new DataSource({
   // silenciar aqui, a saída dos testes fica cheia de "erros" que na
   // verdade são o comportamento correto sendo testado.
   logging: isTest ? false : isProduction ? ['error', 'warn'] : ['error', 'warn', 'schema'],
-  entities: [Organizacao, Usuario, Categoria, Despesa, ArmazenamentoApp, RegistroAuditoria, ArquivoImportado, ProjetoCartaz, CampanhaCartaz, ArquivoCartaz, PreferenciaCartaz, EstoqueProduto, EstoqueImportacao, EstoqueHistorico, EstoqueConfig, CriticaPedido, PontoConfig, PontoColaborador, PontoBiometria, PontoTerminal, PontoDesafio, PontoRegistro],
+  entities: [Organizacao, Usuario, Categoria, Despesa, ArmazenamentoApp, RegistroAuditoria, ArquivoImportado, ProjetoCartaz, CampanhaCartaz, ArquivoCartaz, PreferenciaCartaz, EstoqueProduto, EstoqueImportacao, EstoqueHistorico, EstoqueConfig, CriticaPedido, PontoConfig, PontoColaborador, PontoBiometria, PontoTerminal, PontoDesafio, PontoRegistro, ConciliadorSessao, ConciliadorArquivo],
   migrations: [__dirname + '/../migrations/*.{ts,js}'],
 });

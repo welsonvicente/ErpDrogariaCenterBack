@@ -23,6 +23,8 @@ export async function resetDb() {
       estoque_historico,
       estoque_config,
       criticas_pedido,
+      conciliador_arquivos,
+      conciliador_sessoes,
       ponto_registros,
       ponto_desafios,
       ponto_terminais,
