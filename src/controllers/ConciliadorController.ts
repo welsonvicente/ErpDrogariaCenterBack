@@ -36,6 +36,10 @@ export class ConciliadorController {
     res.status(200).json({ sessao: await ConciliadorService.obterSessao(req.usuario!.organizacaoId) });
   }
 
+  static async marcaDaSessao(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json({ marca: await ConciliadorService.marcaDaSessao(req.usuario!.organizacaoId) });
+  }
+
   static async salvarSessao(req: AuthenticatedRequest, res: Response) {
     const { dados, baseadoEm, forcar } = salvarSessaoSchema.parse(req.body);
     res.status(200).json(await ConciliadorService.salvarSessao(req.usuario!.organizacaoId, await nomeDe(req), dados, baseadoEm, forcar));

@@ -21,6 +21,15 @@ export class ConciliadorService {
   }
 
   /**
+   * Só a marca da versão salva (quando e por quem), sem baixar os relatórios: a tela consulta isto de tempos em
+   * tempos para saber se outro aparelho salvou algo novo.
+   */
+  static async marcaDaSessao(organizacaoId: string) {
+    const s = await sessoes().findOne({ where: { organizacaoId }, select: ['id', 'atualizadoEm', 'atualizadoPorNome'] });
+    return s ? { atualizadoEm: s.atualizadoEm.toISOString(), atualizadoPorNome: s.atualizadoPorNome } : null;
+  }
+
+  /**
    * Grava o estado. `baseadoEm` é a marca da versão que a tela carregou (ou da última que ela mesma salvou): se
    * outro aparelho gravou depois, devolve 409 em vez de sobrescrever em silêncio — a menos que `forcar` venha ligado.
    */

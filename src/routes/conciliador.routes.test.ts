@@ -63,6 +63,22 @@ describe('/api/conciliador', () => {
     expect(lido.body.sessao).toMatchObject({ atualizadoEm: salvo.body.atualizadoEm, atualizadoPorNome: 'Admin Teste' });
   });
 
+  it('a marca da versão (sem baixar os relatórios) acompanha cada salvamento e é isolada por organização', async () => {
+    const c = await contexto();
+    const api = chamar(c.token);
+    expect((await api.get('/sessao/marca')).body).toEqual({ marca: null });
+
+    const salvo = await api.put('/sessao', { dados: sessao(), baseadoEm: null });
+    const marca = await api.get('/sessao/marca');
+    expect(marca.status).toBe(200);
+    expect(marca.body).toEqual({ marca: { atualizadoEm: salvo.body.atualizadoEm, atualizadoPorNome: 'Admin Teste' } });
+    expect(JSON.stringify(marca.body)).not.toContain('268648'); // nenhum dado dos relatórios vai junto
+
+    const outra = await criarOrganizacao();
+    const outroAdmin = await criarAdmin(outra.id);
+    expect((await chamar(gerarToken(outroAdmin)).get('/sessao/marca')).body).toEqual({ marca: null });
+  });
+
   it('atualizar exige a marca da versão carregada: outro aparelho que salvou antes gera 409 (sem sobrescrever)', async () => {
     const c = await contexto();
     const api = chamar(c.token);

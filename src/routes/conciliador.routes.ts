@@ -10,6 +10,7 @@ const router = Router();
 router.use(authenticate, requireGerente);
 
 router.get('/sessao', asyncHandler(ConciliadorController.obterSessao));
+router.get('/sessao/marca', asyncHandler(ConciliadorController.marcaDaSessao));
 router.put('/sessao', asyncHandler(ConciliadorController.salvarSessao));
 router.delete('/sessao', asyncHandler(ConciliadorController.removerSessao));
 
