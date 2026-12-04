@@ -24,6 +24,10 @@ gestao.put('/config', asyncHandler(EscalaGestaoController.salvarConfig));
 gestao.get('/colaboradores', asyncHandler(EscalaGestaoController.listarColaboradores));
 gestao.put('/colaboradores/:usuarioId', asyncHandler(EscalaGestaoController.salvarColaborador));
 
+gestao.get('/ausencias', asyncHandler(EscalaGestaoController.listarAusencias));
+gestao.post('/ausencias', asyncHandler(EscalaGestaoController.registrarAusencia));
+gestao.delete('/ausencias/:id', asyncHandler(EscalaGestaoController.removerAusencia));
+
 gestao.get('/modelos', asyncHandler(EscalaGestaoController.listarModelos));
 gestao.post('/modelos', asyncHandler(EscalaGestaoController.criarModelo));
 gestao.put('/modelos/:id', asyncHandler(EscalaGestaoController.atualizarModelo));
@@ -38,6 +42,7 @@ gestao.get('/', asyncHandler(EscalaGestaoController.listar));
 gestao.post('/gerar', asyncHandler(EscalaGestaoController.gerar));
 gestao.get('/:id', asyncHandler(EscalaGestaoController.detalhe));
 gestao.post('/:id/regerar', asyncHandler(EscalaGestaoController.regerar));
+gestao.post('/:id/remover-funcao', asyncHandler(EscalaGestaoController.removerFuncao));
 gestao.put('/:id/turnos', asyncHandler(EscalaGestaoController.salvarTurno));
 gestao.post('/:id/aprovar', asyncHandler(EscalaGestaoController.aprovar));
 gestao.post('/:id/publicar', asyncHandler(EscalaGestaoController.publicar));

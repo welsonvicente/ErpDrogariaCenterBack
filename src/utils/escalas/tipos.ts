@@ -77,6 +77,8 @@ export interface ConfigEscala {
   modeloPadrao?: ModeloEscala;
   /** Carga semanal da escala 5x2, em minutos (hoje 42h; a meta é chegar a 40h). */
   cargaCincoDoisMin?: number;
+  /** Em todo o horário de funcionamento, ao menos 1 pessoa em Balcão, Entregas e WhatsApp, mesmo que os mínimos configurados sejam 0 (padrão: sim). */
+  garantirCobertura?: boolean;
   /** Pedidos de troca com um colega só chegam ao gerente depois que o colega aceita (padrão: sim). */
   trocas?: { exigirAceiteColega: boolean };
 }

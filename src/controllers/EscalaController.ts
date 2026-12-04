@@ -1,5 +1,8 @@
 import { Response } from 'express';
 import {
+  ausenciaSchema,
+  ausenciasQuerySchema,
+  removerFuncaoSchema,
   colaboradorEscalaSchema,
   compararQuerySchema,
   configEscalaSchema,
@@ -23,6 +26,7 @@ import { AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { AutorEscala, EscalaCadastroService } from '../services/EscalaCadastroService';
 import { EscalaExportService } from '../services/EscalaExportService';
 import { EscalaNotificacaoService } from '../services/EscalaNotificacaoService';
+import { EscalaReorganizacaoService } from '../services/EscalaReorganizacaoService';
 import { EscalaRelatorioService } from '../services/EscalaRelatorioService';
 import { EscalaService } from '../services/EscalaService';
 import { EscalaTrocaService } from '../services/EscalaTrocaService';
@@ -53,6 +57,23 @@ export class EscalaGestaoController {
     const usuarioId = idSchema.parse(req.params.usuarioId);
     await EscalaCadastroService.salvarColaborador(org(req), usuarioId, colaboradorEscalaSchema.parse(req.body), await autorDe(req));
     res.status(204).send();
+  }
+
+  static async listarAusencias(req: AuthenticatedRequest, res: Response) {
+    const { usuarioId } = ausenciasQuerySchema.parse(req.query);
+    res.status(200).json(await EscalaReorganizacaoService.listarAusencias(org(req), usuarioId));
+  }
+
+  static async registrarAusencia(req: AuthenticatedRequest, res: Response) {
+    res.status(201).json(await EscalaReorganizacaoService.registrarAusencia(org(req), ausenciaSchema.parse(req.body), await autorDe(req)));
+  }
+
+  static async removerAusencia(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await EscalaReorganizacaoService.removerAusencia(org(req), idSchema.parse(req.params.id), await autorDe(req)));
+  }
+
+  static async removerFuncao(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await EscalaReorganizacaoService.removerFuncao(org(req), idSchema.parse(req.params.id), removerFuncaoSchema.parse(req.body), await autorDe(req)));
   }
 
   static async listarModelos(req: AuthenticatedRequest, res: Response) {

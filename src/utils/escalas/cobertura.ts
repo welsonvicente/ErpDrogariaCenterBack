@@ -34,7 +34,10 @@ export function slotsDeTrabalho(t: Pick<Turno, 'inicio' | 'fim' | 'intervaloInic
 }
 
 export function minimoNaHora(config: ConfigEscala, data: string, setor: Setor, hora: number): number {
-  return config.minimos[perfilDoDia(data)][setor][String(hora)] ?? 0;
+  const configurado = config.minimos[perfilDoDia(data)][setor][String(hora)] ?? 0;
+  // garantia: em todo o horário de funcionamento, ao menos uma pessoa em cada setor (balcão, entregas e WhatsApp)
+  if (config.garantirCobertura !== false && horaAberta(config, data, hora)) return Math.max(1, configurado);
+  return configurado;
 }
 
 export function extraDeReforcoNaHora(config: ConfigEscala, data: string, setor: Setor, hora: number): number {

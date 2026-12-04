@@ -1,7 +1,7 @@
 import { In, Not } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { GerarEscalaDTO, TurnoDTO } from '../dtos/escala.dto';
-import { Escala, EscalaHistorico, EscalaTroca, EscalaTurno, EscalaVersao, StatusEscala } from '../models/Escala';
+import { Escala, EscalaAusencia, EscalaHistorico, EscalaTroca, EscalaTurno, EscalaVersao, StatusEscala } from '../models/Escala';
 import { Usuario } from '../models/Usuario';
 import { AppError } from '../utils/AppError';
 import { calcularCobertura } from '../utils/escalas/cobertura';
@@ -22,6 +22,11 @@ const repoHistorico = () => AppDataSource.getRepository(EscalaHistorico);
 const repoVersao = () => AppDataSource.getRepository(EscalaVersao);
 const repoTroca = () => AppDataSource.getRepository(EscalaTroca);
 const repoUsuario = () => AppDataSource.getRepository(Usuario);
+const repoAusencia = () => AppDataSource.getRepository(EscalaAusencia);
+
+/** Marca, em `funcao`, os dias de ausência que vêm de um período cadastrado (são refeitos a cada geração). */
+export const MARCA_AUSENCIA_PERIODO = 'PERIODO';
+const ROTULO_AUSENCIA: Record<string, string> = { FERIAS: 'Férias', ATESTADO: 'Atestado', AFASTAMENTO: 'Afastado', OUTRO: 'Ausência' };
 
 const fmtData = (d: string) => d.split('-').reverse().join('/');
 
@@ -85,7 +90,7 @@ export class EscalaService {
     const icone = new Map(usuarios.map((u) => [u.id, u.icone]));
     return {
       perfis: usados,
-      resumo: usados.map((p) => ({ usuarioId: p.usuarioId, nome: p.nome, icone: icone.get(p.usuarioId) ?? '🙂', cargo: p.cargo, setorPrincipal: p.setorPrincipal, ativo: p.ativo })),
+      resumo: usados.map((p) => ({ usuarioId: p.usuarioId, nome: p.nome, icone: icone.get(p.usuarioId) ?? '🙂', cargo: p.cargo, setorPrincipal: p.setorPrincipal, funcoes: EscalaCadastroService.funcoesDe(p), ativo: p.ativo })),
     };
   }
 
@@ -118,6 +123,19 @@ export class EscalaService {
       .map((t) => ({ ...turnoDeFolga(t.solicitanteId, t.dataOrigem, t.tipo === 'AUSENCIA' ? 'Ausência aprovada' : 'Folga aprovada'), tipo: t.tipo === 'AUSENCIA' ? ('AUSENCIA' as const) : ('FOLGA' as const), origem: 'TROCA' as const }));
   }
 
+  /** Períodos de férias/atestado/afastamento cadastrados: cada dia vira uma ausência fixa que o gerador respeita. */
+  private static async fixosDeAusencias(organizacaoId: string, inicio: string, fim: string, usuarios: Set<string>): Promise<Turno[]> {
+    const periodos = await repoAusencia().find({ where: { organizacaoId } });
+    const dias = new Map<string, Turno>();
+    for (const a of periodos) {
+      if (!usuarios.has(a.usuarioId) || a.dataFim < inicio || a.dataInicio > fim) continue;
+      for (const data of datasDoPeriodo(a.dataInicio > inicio ? a.dataInicio : inicio, a.dataFim < fim ? a.dataFim : fim)) {
+        dias.set(`${a.usuarioId}|${data}`, { ...turnoDeFolga(a.usuarioId, data, ROTULO_AUSENCIA[a.tipo] ?? 'Ausência'), tipo: 'AUSENCIA', funcao: MARCA_AUSENCIA_PERIODO, origem: 'TROCA' });
+      }
+    }
+    return [...dias.values()];
+  }
+
   /** Os últimos dias da escala oficial anterior, para o descanso e a sequência de dias não "recomeçarem" na virada. */
   private static async diasAnteriores(organizacaoId: string, inicio: string): Promise<Turno[]> {
     const de = somarDias(inicio, -7);
@@ -136,6 +154,17 @@ export class EscalaService {
     return [...porChave.values()];
   }
 
+  /** Fixos do período: ausências cadastradas (mandam em tudo), edições manuais, depois folgas/ausências aprovadas em pedidos. */
+  private static async fixosDoPeriodo(organizacaoId: string, inicio: string, fim: string, ids: Set<string>, manuais: Turno[]): Promise<Turno[]> {
+    const ausencias = await this.fixosDeAusencias(organizacaoId, inicio, fim, ids);
+    const chave = (t: Turno) => `${t.usuarioId}|${t.data}`;
+    const usadas = new Set(ausencias.map(chave));
+    const manuaisLivres = manuais.filter((t) => !usadas.has(chave(t)));
+    manuaisLivres.forEach((t) => usadas.add(chave(t)));
+    const aprovados = (await this.fixosAprovados(organizacaoId, inicio, fim, ids)).filter((t) => !usadas.has(chave(t)));
+    return [...ausencias, ...manuaisLivres, ...aprovados];
+  }
+
   static async gerar(organizacaoId: string, dto: GerarEscalaDTO, autor: AutorEscala) {
     const config = await EscalaCadastroService.obterConfig(organizacaoId);
     let perfis = await EscalaCadastroService.carregarPerfis(organizacaoId);
@@ -149,7 +178,7 @@ export class EscalaService {
     perfis = comModeloForcado(perfis, dto.modelo, config.cargaCincoDoisMin);
     const modelos = await EscalaCadastroService.carregarModelos(organizacaoId);
     const ids = new Set(perfis.map((p) => p.usuarioId));
-    const fixos = dto.simulacao ? [] : await this.fixosAprovados(organizacaoId, dto.dataInicio, dto.dataFim, ids);
+    const fixos = dto.simulacao ? [] : await this.fixosDoPeriodo(organizacaoId, dto.dataInicio, dto.dataFim, ids, []);
     const anteriores = (await this.diasAnteriores(organizacaoId, dto.dataInicio)).filter((t) => ids.has(t.usuarioId));
     const turnos = gerarEscala({ inicio: dto.dataInicio, fim: dto.dataFim, perfis, modelos, config, fixos, anteriores });
 
@@ -179,10 +208,9 @@ export class EscalaService {
     const perfis = comModeloForcado(await EscalaCadastroService.carregarPerfis(organizacaoId), escala.modeloForcado, config.cargaCincoDoisMin);
     const ids = new Set(perfis.map((p) => p.usuarioId));
     const modelos = await EscalaCadastroService.carregarModelos(organizacaoId);
-    const manuais = opcoes.preservarManuais ? atuais.filter((t) => t.origem !== 'AUTO' && ids.has(t.usuarioId)) : [];
-    const aprovados = escala.simulacao ? [] : await this.fixosAprovados(organizacaoId, escala.dataInicio, escala.dataFim, ids);
-    const chavesManuais = new Set(manuais.map((t) => `${t.usuarioId}|${t.data}`));
-    const fixos = [...manuais, ...aprovados.filter((t) => !chavesManuais.has(`${t.usuarioId}|${t.data}`))];
+    // dias de ausência de período são refeitos a partir do cadastro de ausências (podem ter sido removidos ou mudado)
+    const manuais = opcoes.preservarManuais ? atuais.filter((t) => t.origem !== 'AUTO' && ids.has(t.usuarioId) && t.funcao !== MARCA_AUSENCIA_PERIODO) : [];
+    const fixos = escala.simulacao ? manuais : await this.fixosDoPeriodo(organizacaoId, escala.dataInicio, escala.dataFim, ids, manuais);
     const anteriores = (await this.diasAnteriores(organizacaoId, escala.dataInicio)).filter((t) => ids.has(t.usuarioId));
     const turnos = gerarEscala({ inicio: escala.dataInicio, fim: escala.dataFim, perfis, modelos, config, fixos, anteriores });
 

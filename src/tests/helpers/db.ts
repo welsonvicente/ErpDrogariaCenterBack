@@ -25,6 +25,7 @@ export async function resetDb() {
       criticas_pedido,
       conciliador_arquivos,
       conciliador_sessoes,
+      escala_ausencias,
       escala_notificacoes,
       escala_trocas,
       escala_versoes,

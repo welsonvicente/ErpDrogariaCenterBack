@@ -47,6 +47,7 @@ export const configEscalaSchema = z.object({
   }),
   excessoAcima: z.number().int().min(1).max(10),
   modeloPadrao: z.enum(MODELOS_ESCALA).optional(),
+  garantirCobertura: z.boolean().optional(),
   cargaCincoDoisMin: z.number().int().min(20 * 60).max(44 * 60).optional(),
   trocas: z.object({ exigirAceiteColega: z.boolean() }).optional(),
 });
@@ -194,3 +195,29 @@ export const relatorioQuerySchema = z
     formato: z.enum(['pdf', 'xlsx']).optional(),
   })
   .refine((r) => r.fim >= r.inicio && diferencaDias(r.inicio, r.fim) < 366, { message: 'Período inválido (no máximo 366 dias).', path: ['fim'] });
+
+export const TIPOS_AUSENCIA = ['FERIAS', 'ATESTADO', 'AFASTAMENTO', 'OUTRO'] as const;
+
+export const ausenciaSchema = z
+  .object({
+    usuarioId: idSchema,
+    tipo: z.enum(TIPOS_AUSENCIA).default('FERIAS'),
+    dataInicio: data,
+    dataFim: data,
+    observacao: z.string().trim().max(300).nullable().optional(),
+  })
+  .refine((a) => a.dataFim >= a.dataInicio, { message: 'A data final não pode ser antes da inicial.', path: ['dataFim'] })
+  .refine((a) => (new Date(`${a.dataFim}T00:00:00Z`).getTime() - new Date(`${a.dataInicio}T00:00:00Z`).getTime()) / 86400000 <= 365, { message: 'O período não pode passar de um ano.', path: ['dataFim'] });
+export type AusenciaDTO = z.infer<typeof ausenciaSchema>;
+
+export const ausenciasQuerySchema = z.object({ usuarioId: idSchema.optional() });
+
+export const removerFuncaoSchema = z.object({
+  usuarioId: idSchema,
+  data,
+  setor,
+  /** DIA = só neste dia; SEMPRE = também tira a função do cadastro da pessoa. */
+  escopo: z.enum(['DIA', 'SEMPRE']),
+  motivo: z.string().trim().max(300).optional(),
+});
+export type RemoverFuncaoDTO = z.infer<typeof removerFuncaoSchema>;

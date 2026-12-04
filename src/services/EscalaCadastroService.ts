@@ -4,7 +4,7 @@ import { EscalaColaborador, EscalaConfig, EscalaModeloTurno } from '../models/Es
 import { Usuario } from '../models/Usuario';
 import { AppError } from '../utils/AppError';
 import { configPadrao, MODELOS_TURNO_PADRAO } from '../utils/escalas/configPadrao';
-import { ConfigEscala, ModeloTurno, PerfilColaborador } from '../utils/escalas/tipos';
+import { ConfigEscala, ModeloTurno, PerfilColaborador, ROTULO_SETOR_CURTO, Setor } from '../utils/escalas/tipos';
 import { comCargaDoCincoDois } from '../utils/escalas/modelos';
 import { AuditoriaService } from './AuditoriaService';
 import { EscalaNotificacaoService } from './EscalaNotificacaoService';
@@ -128,6 +128,34 @@ export class EscalaCadastroService {
     if (recado && recadoMudou) await EscalaNotificacaoService.notificar(organizacaoId, [usuarioId], 'RECADO', 'Recado do gerente sobre a sua escala', recado);
     await AuditoriaService.registrar(organizacaoId, autor, existente ? 'escala.colaborador_alterado' : 'escala.colaborador_incluido', `${usuario.nome}: ${dto.cargo}, ${dto.modelo}, setor ${dto.setorPrincipal}.`);
     return salvo;
+  }
+
+  /** Funções (setores) que a pessoa pode exercer, a principal primeiro. */
+  static funcoesDe(c: Pick<EscalaColaborador, 'setorPrincipal' | 'setoresExtras' | 'podeSubstituirEntrega' | 'substitutoAtivo'>): Setor[] {
+    const lista: Setor[] = [c.setorPrincipal, ...c.setoresExtras.filter((s) => s !== c.setorPrincipal)];
+    if (c.podeSubstituirEntrega && c.substitutoAtivo && !lista.includes('ENTREGAS')) lista.push('ENTREGAS');
+    return lista;
+  }
+
+  /** Tira uma função do cadastro da pessoa ("sempre"). Se era a principal, a próxima função assume o lugar. */
+  static async removerFuncao(organizacaoId: string, usuarioId: string, setor: Setor, autor: AutorEscala) {
+    const c = await repoColab().findOne({ where: { organizacaoId, usuarioId } });
+    if (!c) throw AppError.notFound('Colaborador na escala', usuarioId);
+    const usuario = await repoUsuario().findOne({ where: { id: usuarioId, organizacaoId } });
+    const funcoes = this.funcoesDe(c);
+    if (!funcoes.includes(setor)) throw new AppError('Essa pessoa não tem essa função no cadastro.', 400);
+    if (funcoes.length === 1) throw new AppError('Essa é a única função da pessoa. Para tirá-la das escalas, mude o status ou desmarque “Entra nas escalas” no cadastro.', 400);
+    if (setor === c.setorPrincipal) {
+      const proxima = funcoes.find((s) => s !== setor)!;
+      c.setorPrincipal = proxima;
+      c.setoresExtras = c.setoresExtras.filter((s) => s !== proxima && s !== setor);
+    } else {
+      c.setoresExtras = c.setoresExtras.filter((s) => s !== setor);
+    }
+    if (setor === 'ENTREGAS') c.substitutoAtivo = false;
+    await repoColab().save(c);
+    await AuditoriaService.registrar(organizacaoId, autor, 'escala.funcao_removida', `${usuario?.nome ?? usuarioId}: função ${ROTULO_SETOR_CURTO[setor]} removida do cadastro.`);
+    return c;
   }
 
   /** Perfis prontos para o gerador: só quem está ativo (no cadastro de usuários e no de escala). */

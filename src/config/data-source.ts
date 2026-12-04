@@ -9,7 +9,7 @@ import { ConciliadorArquivo, ConciliadorSessao } from '../models/Conciliador';
 import { CriticaPedido } from '../models/CriticaPedido';
 import { PontoBiometria, PontoColaborador, PontoConfig, PontoDesafio, PontoRegistro, PontoTerminal } from '../models/Ponto';
 import { Despesa } from '../models/Despesa';
-import { Escala, EscalaColaborador, EscalaConfig, EscalaHistorico, EscalaModeloTurno, EscalaNotificacao, EscalaTroca, EscalaTurno, EscalaVersao } from '../models/Escala';
+import { Escala, EscalaAusencia, EscalaColaborador, EscalaConfig, EscalaHistorico, EscalaModeloTurno, EscalaNotificacao, EscalaTroca, EscalaTurno, EscalaVersao } from '../models/Escala';
 import { EstoqueConfig } from '../models/EstoqueConfig';
 import { EstoqueHistorico } from '../models/EstoqueHistorico';
 import { EstoqueImportacao } from '../models/EstoqueImportacao';
@@ -42,6 +42,6 @@ export const AppDataSource = new DataSource({
   // silenciar aqui, a saída dos testes fica cheia de "erros" que na
   // verdade são o comportamento correto sendo testado.
   logging: isTest ? false : isProduction ? ['error', 'warn'] : ['error', 'warn', 'schema'],
-  entities: [Organizacao, Usuario, Categoria, Despesa, ArmazenamentoApp, RegistroAuditoria, ArquivoImportado, ProjetoCartaz, CampanhaCartaz, ArquivoCartaz, PreferenciaCartaz, EstoqueProduto, EstoqueImportacao, EstoqueHistorico, EstoqueConfig, CriticaPedido, PontoConfig, PontoColaborador, PontoBiometria, PontoTerminal, PontoDesafio, PontoRegistro, ConciliadorSessao, ConciliadorArquivo, EscalaConfig, EscalaColaborador, EscalaModeloTurno, Escala, EscalaTurno, EscalaHistorico, EscalaVersao, EscalaTroca, EscalaNotificacao],
+  entities: [Organizacao, Usuario, Categoria, Despesa, ArmazenamentoApp, RegistroAuditoria, ArquivoImportado, ProjetoCartaz, CampanhaCartaz, ArquivoCartaz, PreferenciaCartaz, EstoqueProduto, EstoqueImportacao, EstoqueHistorico, EstoqueConfig, CriticaPedido, PontoConfig, PontoColaborador, PontoBiometria, PontoTerminal, PontoDesafio, PontoRegistro, ConciliadorSessao, ConciliadorArquivo, EscalaConfig, EscalaColaborador, EscalaModeloTurno, Escala, EscalaTurno, EscalaHistorico, EscalaVersao, EscalaTroca, EscalaNotificacao, EscalaAusencia],
   migrations: [__dirname + '/../migrations/*.{ts,js}'],
 });

@@ -361,6 +361,92 @@ describe('/api/escalas', () => {
     });
   });
 
+  describe('ausências por período e retirada de função', () => {
+    type T = { usuarioId: string; data: string; tipo: string; setor: string | null; origem: string };
+
+    it('registra férias, refaz o rascunho sem a pessoa nesses dias e avisa a pessoa; remover volta a escalá-la', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      const ids = await montarEquipe(org.id, token, 5, 2);
+      const escala = (await gerar(token)).body.escala;
+      const antes = (await api.get('/' + escala.id)).body.turnos as T[];
+      expect(antes.filter((t) => t.usuarioId === ids[0] && t.tipo === 'TRABALHO').length).toBeGreaterThan(0);
+
+      const r = await api.post('/ausencias', { usuarioId: ids[0], tipo: 'FERIAS', dataInicio: '2026-12-08', dataFim: '2026-12-11' });
+      expect(r.status).toBe(201);
+      expect(r.body.reorganizadas.map((e: { id: string }) => e.id)).toEqual([escala.id]);
+      expect(r.body.publicadasAfetadas).toEqual([]);
+
+      const depois = (await api.get('/' + escala.id)).body.turnos as T[];
+      const dele = depois.filter((t) => t.usuarioId === ids[0] && t.data >= '2026-12-08' && t.data <= '2026-12-11');
+      expect(dele).toHaveLength(4);
+      expect(dele.every((t) => t.tipo === 'AUSENCIA')).toBe(true);
+      // o resto da equipe segue escalado: os dias de férias não ficam vazios
+      expect(depois.filter((t) => t.data === '2026-12-09' && t.tipo === 'TRABALHO').length).toBeGreaterThan(2);
+
+      // sobreposição é recusada
+      expect((await api.post('/ausencias', { usuarioId: ids[0], dataInicio: '2026-12-10', dataFim: '2026-12-12' })).status).toBe(409);
+      expect((await api.post('/ausencias', { usuarioId: ids[0], dataInicio: '2026-12-12', dataFim: '2026-12-10' })).status).toBe(422);
+
+      const lista = (await api.get('/ausencias')).body;
+      expect(lista).toHaveLength(1);
+      const rem = await api.del('/ausencias/' + lista[0].id);
+      expect(rem.status).toBe(200);
+      const volta = (await api.get('/' + escala.id)).body.turnos as T[];
+      expect(volta.filter((t) => t.usuarioId === ids[0] && t.tipo === 'AUSENCIA')).toHaveLength(0);
+    });
+
+    it('escala publicada não é mexida: só é listada como afetada', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      const ids = await montarEquipe(org.id, token, 5, 2);
+      const escala = (await gerar(token)).body.escala;
+      await api.post('/' + escala.id + '/publicar', { confirmarConflitos: true });
+      const r = await api.post('/ausencias', { usuarioId: ids[0], dataInicio: '2026-12-08', dataFim: '2026-12-09' });
+      expect(r.status).toBe(201);
+      expect(r.body.reorganizadas).toEqual([]);
+      expect(r.body.publicadasAfetadas.map((e: { id: string }) => e.id)).toEqual([escala.id]);
+      const turnos = (await api.get('/' + escala.id)).body.turnos as T[];
+      expect(turnos.filter((t) => t.usuarioId === ids[0] && t.tipo === 'AUSENCIA')).toHaveLength(0);
+      // a próxima escala gerada já nasce respeitando as férias
+      const nova = await gerar(token, { dataInicio: '2026-12-07', dataFim: '2026-12-13', nome: 'Nova' });
+      const dele = (nova.body.turnos as T[]).filter((t) => t.usuarioId === ids[0] && (t.data === '2026-12-08' || t.data === '2026-12-09'));
+      expect(dele.every((t) => t.tipo === 'AUSENCIA')).toBe(true);
+    });
+
+    it('tirar a função só naquele dia passa a pessoa para a outra função; sem outra, vira folga; sempre tira do cadastro', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      const ids = await montarEquipe(org.id, token, 5, 2);
+      const escala = (await gerar(token)).body.escala;
+      const turnos = (await api.get('/' + escala.id)).body.turnos as T[];
+      // uma balconista (Balcão + WhatsApp) trabalhando no balcão em algum dia
+      const alvo = turnos.find((t) => ids.slice(0, 5).includes(t.usuarioId) && t.tipo === 'TRABALHO' && t.setor === 'BALCAO')!;
+      const r = await api.post('/' + escala.id + '/remover-funcao', { usuarioId: alvo.usuarioId, data: alvo.data, setor: 'BALCAO', escopo: 'DIA' });
+      expect(r.status).toBe(200);
+      const dia = (r.body.detalhe.turnos as T[]).find((t) => t.usuarioId === alvo.usuarioId && t.data === alvo.data)!;
+      expect(dia.setor).toBe('WHATSAPP');
+      expect(dia.origem).toBe('MANUAL');
+      expect(r.body.avisos.join(' ')).toMatch(/passou para WhatsApp/);
+      // a pessoa não está mais no balcão nesse dia: repetir é recusado
+      expect((await api.post('/' + escala.id + '/remover-funcao', { usuarioId: alvo.usuarioId, data: alvo.data, setor: 'BALCAO', escopo: 'DIA' })).status).toBe(400);
+
+      // entregador só tem uma função: no dia vira folga; "sempre" é recusado (é a única)
+      const ent = (r.body.detalhe.turnos as T[]).find((t) => t.usuarioId === ids[5] && t.tipo === 'TRABALHO' && t.setor === 'ENTREGAS')!;
+      const folga = await api.post('/' + escala.id + '/remover-funcao', { usuarioId: ent.usuarioId, data: ent.data, setor: 'ENTREGAS', escopo: 'DIA' });
+      expect(folga.status).toBe(200);
+      expect((folga.body.detalhe.turnos as T[]).find((t) => t.usuarioId === ent.usuarioId && t.data === ent.data)!.tipo).toBe('FOLGA');
+      expect((await api.post('/' + escala.id + '/remover-funcao', { usuarioId: ent.usuarioId, data: ent.data, setor: 'ENTREGAS', escopo: 'SEMPRE' })).status).toBe(400);
+
+      // sempre: o WhatsApp sai do cadastro da balconista e ela nunca mais é escalada lá
+      const sempre = await api.post('/' + escala.id + '/remover-funcao', { usuarioId: alvo.usuarioId, data: alvo.data, setor: 'WHATSAPP', escopo: 'SEMPRE' });
+      expect(sempre.status).toBe(200);
+      const cad = (await api.get('/colaboradores')).body.find((c: { usuarioId: string }) => c.usuarioId === alvo.usuarioId);
+      expect(cad.escala.setoresExtras).toEqual([]);
+      expect((sempre.body.detalhe.turnos as T[]).filter((t) => t.usuarioId === alvo.usuarioId && t.setor === 'WHATSAPP')).toHaveLength(0);
+    });
+  });
+
   it('registra na auditoria quem publicou', async () => {
     const { org, token } = await contexto();
     await montarEquipe(org.id, token, 2, 1);

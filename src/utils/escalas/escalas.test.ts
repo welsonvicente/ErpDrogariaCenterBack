@@ -1,5 +1,5 @@
 import { avisosDoModelo, comCargaDoCincoDois, comModeloForcado } from './modelos';
-import { calcularCobertura, slotsDeTrabalho } from './cobertura';
+import { calcularCobertura, minimoNaHora, slotsDeTrabalho } from './cobertura';
 import { configPadrao, MODELOS_TURNO_PADRAO } from './configPadrao';
 import { gerarEscala, turnoDeFolga } from './gerador';
 import { datasDoPeriodo, diaDaSemana, diferencaDias, segundaDaSemana, somarDias } from './tempo';
@@ -195,6 +195,16 @@ describe('gerador', () => {
       (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA'].includes(c.tipo),
     );
     expect(individuais).toEqual([]);
+  });
+
+  it('garante ao menos 1 pessoa por setor em todo o horário de funcionamento, mesmo com mínimo 0, e só nesse horário', () => {
+    const zerada = { ...config, minimos: { semana: { BALCAO: {}, WHATSAPP: {}, ENTREGAS: {} }, domingo: { BALCAO: {}, WHATSAPP: {}, ENTREGAS: {} } } };
+    for (const setor of ['BALCAO', 'WHATSAPP', 'ENTREGAS'] as const) {
+      expect(minimoNaHora(zerada, '2026-12-07', setor, 10)).toBe(1); // segunda, 10h: aberto
+      expect(minimoNaHora(zerada, '2026-12-07', setor, 23)).toBe(0); // fechado
+      expect(minimoNaHora(zerada, '2026-12-13', setor, 13)).toBe(0); // domingo 13h: fechado entre as faixas
+      expect(minimoNaHora({ ...zerada, garantirCobertura: false }, '2026-12-07', setor, 10)).toBe(0);
+    }
   });
 
   it('5x2 usa a carga da configuração (42h): no modelo forçado e em quem já está no 5x2', () => {

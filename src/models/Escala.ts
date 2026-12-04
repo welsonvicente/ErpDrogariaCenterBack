@@ -444,3 +444,37 @@ export class EscalaNotificacao {
   @CreateDateColumn({ name: 'criado_em' })
   criadoEm!: Date;
 }
+
+export type TipoAusencia = 'FERIAS' | 'ATESTADO' | 'AFASTAMENTO' | 'OUTRO';
+
+/** Período em que a pessoa não pode ser escalada (férias, atestado…). O gerador trata cada dia como ausência fixa. */
+@Entity('escala_ausencias')
+export class EscalaAusencia {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string;
+
+  @Column({ name: 'organizacao_id' })
+  organizacaoId!: string;
+
+  @Index()
+  @Column({ name: 'usuario_id' })
+  usuarioId!: string;
+
+  @Column({ type: 'varchar', length: 20, default: 'FERIAS' })
+  tipo!: TipoAusencia;
+
+  @Column({ name: 'data_inicio', type: 'date' })
+  dataInicio!: string;
+
+  @Column({ name: 'data_fim', type: 'date' })
+  dataFim!: string;
+
+  @Column({ type: 'varchar', length: 300, nullable: true })
+  observacao!: string | null;
+
+  @Column({ name: 'criado_por_nome', type: 'varchar', length: 160, nullable: true })
+  criadoPorNome!: string | null;
+
+  @CreateDateColumn({ name: 'criado_em' })
+  criadoEm!: Date;
+}
