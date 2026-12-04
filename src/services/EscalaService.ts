@@ -77,7 +77,8 @@ export class EscalaService {
 
   /** Quem aparece na escala: quem tem turno nela (mesmo que tenha sido desativado depois). */
   private static async colaboradoresDa(organizacaoId: string, turnos: Turno[], modeloForcado: Escala['modeloForcado'] = null) {
-    const perfis = comModeloForcado(await EscalaCadastroService.carregarPerfis(organizacaoId, false), modeloForcado);
+    const cfg = await EscalaCadastroService.obterConfig(organizacaoId);
+    const perfis = comModeloForcado(await EscalaCadastroService.carregarPerfis(organizacaoId, false), modeloForcado, cfg.cargaCincoDoisMin);
     const ids = new Set(turnos.map((t) => t.usuarioId));
     const usados = perfis.filter((p) => ids.has(p.usuarioId));
     const usuarios = await repoUsuario().find({ where: { organizacaoId, id: In(usados.map((p) => p.usuarioId)) } });
@@ -145,7 +146,7 @@ export class EscalaService {
     if (perfis.length === 0) {
       throw new AppError('Cadastre pelo menos um colaborador ativo na escala antes de gerar.', 400);
     }
-    perfis = comModeloForcado(perfis, dto.modelo);
+    perfis = comModeloForcado(perfis, dto.modelo, config.cargaCincoDoisMin);
     const modelos = await EscalaCadastroService.carregarModelos(organizacaoId);
     const ids = new Set(perfis.map((p) => p.usuarioId));
     const fixos = dto.simulacao ? [] : await this.fixosAprovados(organizacaoId, dto.dataInicio, dto.dataFim, ids);
@@ -175,7 +176,7 @@ export class EscalaService {
     }
     const config = await EscalaCadastroService.obterConfig(organizacaoId);
     const atuais = await this.turnosDe(id);
-    const perfis = comModeloForcado(await EscalaCadastroService.carregarPerfis(organizacaoId), escala.modeloForcado);
+    const perfis = comModeloForcado(await EscalaCadastroService.carregarPerfis(organizacaoId), escala.modeloForcado, config.cargaCincoDoisMin);
     const ids = new Set(perfis.map((p) => p.usuarioId));
     const modelos = await EscalaCadastroService.carregarModelos(organizacaoId);
     const manuais = opcoes.preservarManuais ? atuais.filter((t) => t.origem !== 'AUTO' && ids.has(t.usuarioId)) : [];

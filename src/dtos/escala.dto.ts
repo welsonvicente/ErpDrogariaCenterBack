@@ -47,6 +47,7 @@ export const configEscalaSchema = z.object({
   }),
   excessoAcima: z.number().int().min(1).max(10),
   modeloPadrao: z.enum(MODELOS_ESCALA).optional(),
+  cargaCincoDoisMin: z.number().int().min(20 * 60).max(44 * 60).optional(),
   trocas: z.object({ exigirAceiteColega: z.boolean() }).optional(),
 });
 export type ConfigEscalaDTO = z.infer<typeof configEscalaSchema>;

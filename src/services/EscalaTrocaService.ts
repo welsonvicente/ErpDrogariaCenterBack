@@ -112,8 +112,9 @@ export class EscalaTrocaService {
       if (!linhas.some((t) => t.usuarioId === usuarioId && t.data === data)) continue;
       const turnos = linhas.map(turnoParaUtil);
       const ids = new Set(turnos.map((t) => t.usuarioId));
-      const perfis = comModeloForcado((await EscalaCadastroService.carregarPerfis(organizacaoId, false)).filter((p) => ids.has(p.usuarioId)), escala.modeloForcado);
-      return { escala, turnos, perfis, config: await EscalaCadastroService.obterConfig(organizacaoId) };
+      const config = await EscalaCadastroService.obterConfig(organizacaoId);
+      const perfis = comModeloForcado((await EscalaCadastroService.carregarPerfis(organizacaoId, false)).filter((p) => ids.has(p.usuarioId)), escala.modeloForcado, config.cargaCincoDoisMin);
+      return { escala, turnos, perfis, config };
     }
     throw new AppError(`Não há escala publicada com você em ${fmt(data)}.`, 400);
   }

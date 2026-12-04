@@ -5,6 +5,9 @@ export const MODELOS_ESCOLHA: ModeloEscala[] = ['CINCO_DOIS', 'SEIS_UM', 'DOZE_T
 
 const OITO_HORAS = 8 * 60;
 
+/** Carga semanal do 5x2 hoje: 42h (a meta é 40h; muda na configuração). */
+export const CARGA_CINCO_DOIS_PADRAO_MIN = 42 * 60;
+
 const fmtHoras = (min: number) => {
   const h = Math.floor(min / 60);
   const m = Math.round(min % 60);
@@ -53,7 +56,12 @@ export function avisosDoModelo(p: Pick<PerfilColaborador, 'nome' | 'modelo' | 'c
 }
 
 /** Aplica um modelo escolhido na geração a todas as pessoas (o cadastro de cada um não muda). */
-export function comModeloForcado<T extends PerfilColaborador>(perfis: T[], modelo: ModeloEscala | null | undefined): T[] {
+export function comModeloForcado<T extends PerfilColaborador>(perfis: T[], modelo: ModeloEscala | null | undefined, cargaCincoDoisMin: number = CARGA_CINCO_DOIS_PADRAO_MIN): T[] {
   if (!modelo) return perfis;
-  return perfis.map((p) => ({ ...p, modelo, diasTrabalhoSemana: null }));
+  return perfis.map((p) => ({ ...p, modelo, diasTrabalhoSemana: null, ...(modelo === 'CINCO_DOIS' ? { cargaSemanalMin: cargaCincoDoisMin } : {}) }));
+}
+
+/** Quem está no 5x2 trabalha a carga do 5x2 definida na configuração, qualquer que seja a carga gravada no cadastro. */
+export function comCargaDoCincoDois<T extends PerfilColaborador>(perfis: T[], cargaCincoDoisMin: number = CARGA_CINCO_DOIS_PADRAO_MIN): T[] {
+  return perfis.map((p) => (p.modelo === 'CINCO_DOIS' ? { ...p, cargaSemanalMin: cargaCincoDoisMin } : p));
 }

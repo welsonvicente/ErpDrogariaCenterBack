@@ -75,6 +75,8 @@ export interface ConfigEscala {
   excessoAcima: number;
   /** Modelo de escala padrão da loja: vale para colaboradores novos e aparece como sugestão ao gerar. */
   modeloPadrao?: ModeloEscala;
+  /** Carga semanal da escala 5x2, em minutos (hoje 42h; a meta é chegar a 40h). */
+  cargaCincoDoisMin?: number;
   /** Pedidos de troca com um colega só chegam ao gerente depois que o colega aceita (padrão: sim). */
   trocas?: { exigirAceiteColega: boolean };
 }

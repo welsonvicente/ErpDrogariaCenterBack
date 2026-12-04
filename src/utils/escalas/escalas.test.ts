@@ -1,4 +1,4 @@
-import { avisosDoModelo } from './modelos';
+import { avisosDoModelo, comCargaDoCincoDois, comModeloForcado } from './modelos';
 import { calcularCobertura, slotsDeTrabalho } from './cobertura';
 import { configPadrao, MODELOS_TURNO_PADRAO } from './configPadrao';
 import { gerarEscala, turnoDeFolga } from './gerador';
@@ -195,6 +195,18 @@ describe('gerador', () => {
       (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA'].includes(c.tipo),
     );
     expect(individuais).toEqual([]);
+  });
+
+  it('5x2 usa a carga da configuração (42h): no modelo forçado e em quem já está no 5x2', () => {
+    const base = equipe()[0];
+    expect(comModeloForcado([{ ...base, modelo: 'SEIS_UM', cargaSemanalMin: 44 * 60 }], 'CINCO_DOIS')[0].cargaSemanalMin).toBe(42 * 60);
+    expect(comModeloForcado([{ ...base, modelo: 'SEIS_UM', cargaSemanalMin: 44 * 60 }], 'CINCO_DOIS', 40 * 60)[0].cargaSemanalMin).toBe(40 * 60);
+    expect(comModeloForcado([{ ...base, cargaSemanalMin: 44 * 60 }], 'SEIS_UM')[0].cargaSemanalMin).toBe(44 * 60);
+    const mistos = comCargaDoCincoDois([{ ...base, modelo: 'CINCO_DOIS', cargaSemanalMin: 44 * 60 }, { ...base, modelo: 'SEIS_UM', cargaSemanalMin: 44 * 60 }]);
+    expect(mistos.map((p) => p.cargaSemanalMin)).toEqual([42 * 60, 44 * 60]);
+    // 42h em 5 dias = 8h24 por dia (acima de 8h, pede compensação); 40h = 8h por dia, sem aviso
+    expect(avisosDoModelo({ nome: 'Ana', modelo: 'CINCO_DOIS', cargaSemanalMin: 42 * 60, diasTrabalhoSemana: null }, config.regras)[0]).toMatch(/8h24/);
+    expect(avisosDoModelo({ nome: 'Ana', modelo: 'CINCO_DOIS', cargaSemanalMin: 40 * 60, diasTrabalhoSemana: null }, config.regras)).toEqual([]);
   });
 
   it('avisa quando o modelo não cabe nas regras: 5x2 com 44h passa de 8h/dia, 12x36 exige acordo, 6x1 com 44h está certo', () => {

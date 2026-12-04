@@ -5,6 +5,7 @@ import { Usuario } from '../models/Usuario';
 import { AppError } from '../utils/AppError';
 import { configPadrao, MODELOS_TURNO_PADRAO } from '../utils/escalas/configPadrao';
 import { ConfigEscala, ModeloTurno, PerfilColaborador } from '../utils/escalas/tipos';
+import { comCargaDoCincoDois } from '../utils/escalas/modelos';
 import { AuditoriaService } from './AuditoriaService';
 import { EscalaNotificacaoService } from './EscalaNotificacaoService';
 
@@ -131,13 +132,15 @@ export class EscalaCadastroService {
 
   /** Perfis prontos para o gerador: só quem está ativo (no cadastro de usuários e no de escala). */
   static async carregarPerfis(organizacaoId: string, apenasAtivos = true): Promise<PerfilColaborador[]> {
+    const { cargaCincoDoisMin } = await this.obterConfig(organizacaoId);
     const perfis = await repoColab().find({ where: { organizacaoId } });
     if (perfis.length === 0) return [];
     const usuarios = await repoUsuario().find({ where: { organizacaoId } });
     const porId = new Map(usuarios.map((u) => [u.id, u]));
-    return perfis
-      .filter((p) => porId.has(p.usuarioId))
-      .map((p) => perfilParaUtil(p, porId.get(p.usuarioId)!))
+    return comCargaDoCincoDois(
+      perfis.filter((p) => porId.has(p.usuarioId)).map((p) => perfilParaUtil(p, porId.get(p.usuarioId)!)),
+      cargaCincoDoisMin,
+    )
       .filter((p) => !apenasAtivos || p.ativo)
       .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   }

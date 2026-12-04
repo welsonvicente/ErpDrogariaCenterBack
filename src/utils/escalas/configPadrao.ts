@@ -47,6 +47,7 @@ export function configPadrao(): ConfigEscala {
     regras: { ...REGRAS_PADRAO },
     excessoAcima: 2,
     modeloPadrao: 'SEIS_UM',
+    cargaCincoDoisMin: 42 * 60,
     trocas: { exigirAceiteColega: true },
   };
 }
