@@ -168,6 +168,24 @@ describe('gerador', () => {
   const config = configPadrao();
   const gerar = (perfis = equipe(), extra: Partial<Parameters<typeof gerarEscala>[0]> = {}) => gerarEscala({ inicio: INICIO, fim: FIM, perfis, modelos, config, fixos: [], ...extra });
 
+  it('o substituto imediato de Entregas nunca está fora no mesmo dia que um entregador, em nenhuma semana', () => {
+    const comImediato = equipe().map((p) => (p.usuarioId === 'JV' ? { ...p, substitutoImediato: true } : p));
+    const turnos = gerarEscala({ inicio: '2026-12-07', fim: '2027-01-03', perfis: comImediato, modelos, config, fixos: [] });
+    const fora = (id: string, data: string) => turnos.some((t) => t.usuarioId === id && t.data === data && t.tipo !== 'TRABALHO');
+    const juntos = datasDoPeriodo('2026-12-07', '2027-01-03').filter((d) => fora('JV', d) && (fora('E1', d) || fora('E2', d)));
+    expect(juntos).toEqual([]);
+    // e a conferência não encontra o problema
+    expect(validarEscala({ inicio: '2026-12-07', fim: '2027-01-03', turnos, perfis: comImediato, config }).some((c) => c.tipo === 'SUBSTITUTO_SEM_COBERTURA')).toBe(false);
+  });
+
+  it('a conferência avisa quando o substituto imediato folga junto com o entregador', () => {
+    const comImediato = equipe().map((p) => (p.usuarioId === 'JV' ? { ...p, substitutoImediato: true } : p));
+    const turnos = gerarEscala({ inicio: '2026-12-07', fim: '2026-12-13', perfis: comImediato, modelos, config, fixos: [] }).map((t) => (t.usuarioId === 'E1' && t.data === '2026-12-09' ? turnoDeFolga('E1', t.data) : t.usuarioId === 'JV' && t.data === '2026-12-09' ? turnoDeFolga('JV', t.data) : t));
+    const aviso = validarEscala({ inicio: '2026-12-07', fim: '2026-12-13', turnos, perfis: comImediato, config }).find((c) => c.tipo === 'SUBSTITUTO_SEM_COBERTURA');
+    expect(aviso?.data).toBe('2026-12-09');
+    expect(aviso?.mensagem).toMatch(/substituto imediato/);
+  });
+
   it('é determinístico: a mesma entrada gera a mesma escala', () => {
     expect(gerar()).toEqual(gerar());
   });

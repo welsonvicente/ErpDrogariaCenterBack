@@ -67,6 +67,7 @@ export const colaboradorEscalaSchema = z
     diasFolga: z.array(diaDaSemana).max(7),
     podeSubstituirEntrega: z.boolean(),
     substitutoAtivo: z.boolean(),
+    substitutoImediato: z.boolean().default(false),
     ativo: z.boolean(),
     observacoes: z.string().trim().max(500).nullable(),
     status: z.enum(STATUS_COLABORADOR).default('ATIVO'),

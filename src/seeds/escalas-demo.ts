@@ -70,6 +70,7 @@ async function main() {
           diasFolga: [],
           podeSubstituirEntrega: substituto,
           substitutoAtivo: substituto,
+          substitutoImediato: false,
           ativo: true,
           observacoes: 'Dado de teste (seed).',
           status: 'ATIVO',

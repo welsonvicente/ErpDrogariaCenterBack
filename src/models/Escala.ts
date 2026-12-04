@@ -96,6 +96,10 @@ export class EscalaColaborador {
   @Column({ name: 'substituto_ativo', default: false })
   substitutoAtivo!: boolean;
 
+  /** Quem assume as entregas quando um entregador folga; não folga no mesmo dia que eles. */
+  @Column({ name: 'substituto_imediato', default: false })
+  substitutoImediato!: boolean;
+
   @Column({ default: true })
   ativo!: boolean;
 

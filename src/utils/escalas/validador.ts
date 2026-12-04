@@ -187,6 +187,20 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
     }
   }
 
+  // o substituto imediato de Entregas não pode estar fora no mesmo dia que um entregador
+  const imediato = perfis.find((p) => p.substitutoImediato && p.ativo);
+  if (imediato) {
+    const entregadores = perfis.filter((p) => p.ativo && p.setorPrincipal === 'ENTREGAS' && p.usuarioId !== imediato.usuarioId);
+    const fora = new Set(turnos.filter((t) => t.tipo !== 'TRABALHO').map((t) => `${t.usuarioId}|${t.data}`));
+    for (const data of datasDoPeriodo(inicio, fim)) {
+      if (!fora.has(`${imediato.usuarioId}|${data}`)) continue;
+      const juntos = entregadores.filter((e) => fora.has(`${e.usuarioId}|${data}`));
+      if (juntos.length > 0) {
+        conflitos.push({ tipo: 'SUBSTITUTO_SEM_COBERTURA', gravidade: 'AVISO', usuarioId: imediato.usuarioId, data, setor: 'ENTREGAS', mensagem: `${imediato.nome} (substituto imediato de Entregas) está fora em ${fmtData(data)}, o mesmo dia de ${juntos.map((e) => e.nome).join(' e ')}. Pode ficar sem entregador.` });
+      }
+    }
+  }
+
   // cobertura: junta horas seguidas com o mesmo problema num só aviso
   const porData = new Map<string, Turno[]>();
   for (const t of turnos) porData.set(t.data, [...(porData.get(t.data) ?? []), t]);

@@ -40,6 +40,7 @@ export function perfilParaUtil(c: EscalaColaborador, usuario: Pick<Usuario, 'nom
     diasFolga: c.diasFolga,
     podeSubstituirEntrega: c.podeSubstituirEntrega,
     substitutoAtivo: c.substitutoAtivo,
+    substitutoImediato: c.substitutoImediato && c.podeSubstituirEntrega && c.substitutoAtivo,
     // férias, afastamento e atestado tiram a pessoa do gerador e da conferência, como se estivesse inativa
     ativo: c.ativo && usuario.ativo && c.status === 'ATIVO',
   };
@@ -104,6 +105,7 @@ export class EscalaCadastroService {
               diasFolga: p.diasFolga,
               podeSubstituirEntrega: p.podeSubstituirEntrega,
               substitutoAtivo: p.substitutoAtivo,
+              substitutoImediato: p.substitutoImediato,
               ativo: p.ativo,
               observacoes: p.observacoes,
               status: p.status,
@@ -121,7 +123,12 @@ export class EscalaCadastroService {
     if (dto.substitutoAtivo && !dto.podeSubstituirEntrega) {
       throw new AppError('Para ligar a cobertura de Entregas, marque antes que a pessoa pode substituir entregador.', 400);
     }
+    if (dto.substitutoImediato && !(dto.podeSubstituirEntrega && dto.substitutoAtivo)) {
+      throw new AppError('O substituto imediato precisa poder substituir entregador, com a cobertura de Entregas ligada.', 400);
+    }
     const existente = await repoColab().findOne({ where: { organizacaoId, usuarioId } });
+    // só existe um substituto imediato por loja: quem assume o posto tira a marca dos outros
+    if (dto.substitutoImediato) await repoColab().update({ organizacaoId, substitutoImediato: true }, { substitutoImediato: false });
     const recado = dto.recado?.trim() || null;
     const recadoMudou = recado !== (existente?.recado ?? null);
     const salvo = await repoColab().save(repoColab().create({ ...(existente ?? {}), organizacaoId, usuarioId, ...dto, recado, recadoEm: recadoMudou ? (recado ? new Date() : null) : (existente?.recadoEm ?? null) }));
@@ -152,7 +159,10 @@ export class EscalaCadastroService {
     } else {
       c.setoresExtras = c.setoresExtras.filter((s) => s !== setor);
     }
-    if (setor === 'ENTREGAS') c.substitutoAtivo = false;
+    if (setor === 'ENTREGAS') {
+      c.substitutoAtivo = false;
+      c.substitutoImediato = false;
+    }
     await repoColab().save(c);
     await AuditoriaService.registrar(organizacaoId, autor, 'escala.funcao_removida', `${usuario?.nome ?? usuarioId}: função ${ROTULO_SETOR_CURTO[setor]} removida do cadastro.`);
     return c;

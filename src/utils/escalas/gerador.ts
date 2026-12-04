@@ -34,6 +34,8 @@ const PESO_DESEJO = 20;
 const PESO_EXCESSO = 6;
 const CUSTO_SETOR_EXTRA = 25;
 const CUSTO_SUBSTITUTO = 60;
+/** O substituto imediato é o primeiro a cobrir Entregas: sai mais barato que qualquer outro substituto. */
+const CUSTO_SUBSTITUTO_IMEDIATO = 10;
 const CUSTO_DESVIO_POR_MEIA_HORA = 3;
 const BONUS_MODELO = 2;
 const CUSTO_REPETIR = 2;
@@ -207,7 +209,11 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
   }
 
   const ordemSetor = (s: Setor) => (s === 'ENTREGAS' ? 0 : s === 'WHATSAPP' ? 1 : 2);
-  const ordenados = [...perfis].sort((a, b) => ordemSetor(a.setorPrincipal) - ordemSetor(b.setorPrincipal) || a.nome.localeCompare(b.nome, 'pt-BR'));
+  // entregadores primeiro, depois o substituto imediato (que precisa enxergar as folgas deles), depois o resto
+  const prioridade = (p: PerfilColaborador) => (p.setorPrincipal === 'ENTREGAS' ? 0 : p.substitutoImediato ? 1 : 2);
+  const ordenados = [...perfis].sort((a, b) => prioridade(a) - prioridade(b) || ordemSetor(a.setorPrincipal) - ordemSetor(b.setorPrincipal) || a.nome.localeCompare(b.nome, 'pt-BR'));
+  const imediato = perfis.find((p) => p.substitutoImediato);
+  const entregadores = perfis.filter((p) => p.setorPrincipal === 'ENTREGAS' && p.usuarioId !== imediato?.usuarioId);
 
   // 12x36: alterna os dias; metade da equipe em cada fase
   const doze = ordenados.filter((p) => p.modelo === 'DOZE_TRINTA_SEIS');
@@ -240,6 +246,12 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
       if (disponiveis < pessoasParaAsHoras) custo += 40 * (pessoasParaAsHoras - disponiveis);
     }
     if (dow === 0) custo += 6 * (domingosFolgados.get(usuarioId) ?? 0);
+    // o substituto imediato nunca folga no dia em que um entregador está fora (e vice-versa): a loja não pode ficar sem entregador
+    if (imediato && entregadores.length > 0) {
+      const quemFolga = folga.get(data);
+      if (usuarioId === imediato.usuarioId && entregadores.some((e) => quemFolga?.has(e.usuarioId))) custo += PESO_FALTA * 3;
+      if (entregadores.some((e) => e.usuarioId === usuarioId) && quemFolga?.has(imediato.usuarioId)) custo += PESO_FALTA * 3;
+    }
     return custo;
   };
 
@@ -257,7 +269,10 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
       faltam = Math.min(faltam, livres.length);
 
       // folgas fixas cadastradas valem primeiro
-      const preferidos = livres.filter((d) => p.diasFolga.includes(diaDaSemana(d))).slice(0, faltam);
+      const preferidos = livres
+        .filter((d) => p.diasFolga.includes(diaDaSemana(d)))
+        .filter((d) => !(imediato?.usuarioId === p.usuarioId && entregadores.some((e) => folga.get(d)?.has(e.usuarioId))))
+        .slice(0, faltam);
       for (const d of preferidos) {
         marcar(d, p.usuarioId);
         if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
@@ -428,7 +443,7 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
       for (const j of janelas) {
         const liquido = j.fim - j.inicio - (j.pausaIni !== null && j.pausaFim !== null ? j.pausaFim - j.pausaIni : 0);
         for (const setor of setores) {
-          const custoSetor = setor === p.setorPrincipal ? 0 : p.setoresExtras.includes(setor) ? CUSTO_SETOR_EXTRA : CUSTO_SUBSTITUTO;
+          const custoSetor = setor === p.setorPrincipal ? 0 : p.setoresExtras.includes(setor) ? CUSTO_SETOR_EXTRA : p.substitutoImediato ? CUSTO_SUBSTITUTO_IMEDIATO : CUSTO_SUBSTITUTO;
           const desvio = p.horarioFixo ? 0 : (Math.abs(liquido - alvo) / MINUTOS_POR_SLOT) * CUSTO_DESVIO_POR_MEIA_HORA;
           todos.push({
             ...j,

@@ -90,7 +90,7 @@ export class EscalaService {
     const icone = new Map(usuarios.map((u) => [u.id, u.icone]));
     return {
       perfis: usados,
-      resumo: usados.map((p) => ({ usuarioId: p.usuarioId, nome: p.nome, icone: icone.get(p.usuarioId) ?? '🙂', cargo: p.cargo, setorPrincipal: p.setorPrincipal, funcoes: EscalaCadastroService.funcoesDe(p), ativo: p.ativo })),
+      resumo: usados.map((p) => ({ usuarioId: p.usuarioId, nome: p.nome, icone: icone.get(p.usuarioId) ?? '🙂', cargo: p.cargo, setorPrincipal: p.setorPrincipal, funcoes: EscalaCadastroService.funcoesDe(p), substitutoImediato: !!p.substitutoImediato, ativo: p.ativo })),
     };
   }
 

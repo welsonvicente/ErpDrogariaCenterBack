@@ -108,6 +108,11 @@ export interface PerfilColaborador {
   podeSubstituirEntrega: boolean;
   /** O gerente liga/desliga a cobertura de Entregas por esta pessoa. */
   substitutoAtivo: boolean;
+  /**
+   * O substituto imediato de Entregas: quem assume quando um entregador folga. Por isso nunca folga
+   * no mesmo dia que os entregadores (o gerador evita e a conferência avisa).
+   */
+  substitutoImediato?: boolean;
   ativo: boolean;
 }
 
@@ -159,6 +164,7 @@ export type TipoConflito =
   | 'EXCESSO_COBERTURA'
   | 'SETOR_NAO_HABILITADO'
   | 'COLABORADOR_INATIVO'
+  | 'SUBSTITUTO_SEM_COBERTURA'
   | 'EDICAO_MANUAL';
 
 export interface Conflito {
