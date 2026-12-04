@@ -1,0 +1,186 @@
+/**
+ * Tipos do motor de escalas. Tudo aqui é independente de banco e de Express:
+ * o gerador, o validador e o mapa de cobertura recebem dados simples e devolvem
+ * dados simples, para serem testados sem subir nada.
+ *
+ * Horários são "HH:MM" e datas "AAAA-MM-DD" (texto), nunca Date: escala é
+ * calendário de parede da loja, e Date arrastaria fuso horário para dentro das regras.
+ */
+
+export const SETORES = ['BALCAO', 'WHATSAPP', 'ENTREGAS'] as const;
+export type Setor = (typeof SETORES)[number];
+
+export const ROTULO_SETOR: Record<Setor, string> = {
+  BALCAO: 'Atendimento presencial',
+  WHATSAPP: 'WhatsApp',
+  ENTREGAS: 'Entregas',
+};
+
+export const ROTULO_SETOR_CURTO: Record<Setor, string> = {
+  BALCAO: 'Balcão',
+  WHATSAPP: 'WhatsApp',
+  ENTREGAS: 'Entregas',
+};
+
+export const MODELOS_ESCALA = ['CINCO_DOIS', 'SEIS_UM', 'DOZE_TRINTA_SEIS', 'PERSONALIZADO'] as const;
+export type ModeloEscala = (typeof MODELOS_ESCALA)[number];
+
+export const TIPOS_DIA = ['TRABALHO', 'FOLGA', 'AUSENCIA'] as const;
+export type TipoDia = (typeof TIPOS_DIA)[number];
+
+export const ORIGENS_TURNO = ['AUTO', 'MANUAL', 'TROCA'] as const;
+export type OrigemTurno = (typeof ORIGENS_TURNO)[number];
+
+export interface Faixa {
+  inicio: string;
+  fim: string;
+}
+
+/** Mínimo de pessoas por setor e por hora cheia (0–23). Hora ausente = 0. */
+export type MinimosPorSetor = Record<Setor, Record<string, number>>;
+
+export interface Reforco {
+  setor: Setor;
+  /** Hora cheia de início e de fim (fim exclusivo). */
+  deHora: number;
+  ateHora: number;
+  /** Quantas pessoas a mais que o mínimo se deseja nesse horário. */
+  extra: number;
+  /** Dias da semana (0 = domingo … 6 = sábado). Vazio = todos. */
+  dias: number[];
+}
+
+export interface RegrasTrabalhistas {
+  /** Descanso mínimo entre o fim de um turno e o começo do seguinte. */
+  descansoMinimoHoras: number;
+  jornadaMaximaDiariaMin: number;
+  jornadaMaximaSemanalMin: number;
+  /** Acima disso o intervalo mínimo é `intervaloLongoMin`. */
+  jornadaParaIntervaloLongoMin: number;
+  intervaloLongoMin: number;
+  /** Entre 4h e `jornadaParaIntervaloLongoMin` de trabalho. */
+  intervaloCurtoMin: number;
+  /** Mais dias seguidos que isto = sem repouso semanal. */
+  maxDiasConsecutivos: number;
+  /** Diferença tolerada entre horas escaladas e carga contratual antes de avisar. */
+  toleranciaCargaMin: number;
+}
+
+export interface ConfigEscala {
+  funcionamento: { semana: Faixa[]; domingo: Faixa[] };
+  minimos: { semana: MinimosPorSetor; domingo: MinimosPorSetor };
+  reforcos: Reforco[];
+  regras: RegrasTrabalhistas;
+  /** Presença acima de mínimo + isto é sinalizada como excesso. */
+  excessoAcima: number;
+  /** Modelo de escala padrão da loja: vale para colaboradores novos e aparece como sugestão ao gerar. */
+  modeloPadrao?: ModeloEscala;
+  /** Pedidos de troca com um colega só chegam ao gerente depois que o colega aceita (padrão: sim). */
+  trocas?: { exigirAceiteColega: boolean };
+}
+
+/** Situação do colaborador: só ATIVO entra nas escalas; as demais tiram a pessoa do gerador. */
+export const STATUS_COLABORADOR = ['ATIVO', 'FERIAS', 'AFASTADO', 'ATESTADO'] as const;
+export type StatusColaborador = (typeof STATUS_COLABORADOR)[number];
+
+export interface PerfilColaborador {
+  usuarioId: string;
+  nome: string;
+  cargo: string;
+  setorPrincipal: Setor;
+  /** Outros setores em que pode atuar (ex.: balconista que também atende WhatsApp). */
+  setoresExtras: Setor[];
+  modelo: ModeloEscala;
+  cargaSemanalMin: number;
+  /** Só para PERSONALIZADO (e para sobrescrever): dias de trabalho por semana. */
+  diasTrabalhoSemana: number | null;
+  horarioHabitual: Faixa | null;
+  /** true = o gerador mantém exatamente o horário habitual. */
+  horarioFixo: boolean;
+  intervaloMin: number | null;
+  /** Dias de folga preferidos/fixos (0 = domingo … 6 = sábado). */
+  diasFolga: number[];
+  /** Pode cobrir Entregas quando alguém da função folga. */
+  podeSubstituirEntrega: boolean;
+  /** O gerente liga/desliga a cobertura de Entregas por esta pessoa. */
+  substitutoAtivo: boolean;
+  ativo: boolean;
+}
+
+export interface ModeloTurno {
+  id: string;
+  nome: string;
+  inicio: string;
+  fim: string;
+  intervaloMin: number;
+  /** Dias da semana em que vale; vazio = todos. */
+  dias: number[];
+  ativo: boolean;
+}
+
+export interface Turno {
+  usuarioId: string;
+  data: string;
+  tipo: TipoDia;
+  inicio: string | null;
+  fim: string | null;
+  intervaloInicio: string | null;
+  intervaloFim: string | null;
+  setor: Setor | null;
+  /** 'SUBSTITUTO' quando cobre outra função, 'REFORCO' quando é reforço. */
+  funcao: string | null;
+  cobrindoUsuarioId: string | null;
+  reforco: boolean;
+  modeloNome: string | null;
+  origem: OrigemTurno;
+  observacao: string | null;
+}
+
+export type Gravidade = 'ERRO' | 'AVISO' | 'INFO';
+
+export type TipoConflito =
+  | 'MODELO_TRABALHISTA'
+  | 'SOBREPOSICAO'
+  | 'HORARIO_INVALIDO'
+  | 'DESCANSO_INSUFICIENTE'
+  | 'EXCESSO_HORAS_DIA'
+  | 'EXCESSO_HORAS_SEMANA'
+  | 'ABAIXO_CARGA'
+  | 'INTERVALO_INSUFICIENTE'
+  | 'DIAS_CONSECUTIVOS'
+  | 'ESCALADO_NA_FOLGA'
+  | 'FORA_DO_FUNCIONAMENTO'
+  | 'COBERTURA_INSUFICIENTE'
+  | 'SEM_COBERTURA'
+  | 'EXCESSO_COBERTURA'
+  | 'SETOR_NAO_HABILITADO'
+  | 'COLABORADOR_INATIVO'
+  | 'EDICAO_MANUAL';
+
+export interface Conflito {
+  tipo: TipoConflito;
+  gravidade: Gravidade;
+  mensagem: string;
+  data?: string;
+  usuarioId?: string;
+  setor?: Setor;
+  /** Hora cheia (início) quando o conflito é de cobertura. */
+  deHora?: number;
+  ateHora?: number;
+}
+
+export type StatusCobertura = 'FECHADO' | 'FALTA' | 'MINIMO' | 'ADEQUADA' | 'REFORCO' | 'EXCESSO';
+
+export interface CoberturaHora {
+  hora: number;
+  presentes: number;
+  minimo: number;
+  /** Mínimo + reforço desejado nessa hora. */
+  desejado: number;
+  status: StatusCobertura;
+}
+
+export interface CoberturaDia {
+  data: string;
+  porSetor: Record<Setor, CoberturaHora[]>;
+}

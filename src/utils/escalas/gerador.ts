@@ -1,0 +1,545 @@
+import { faixasDoDia, extraDeReforcoNaHora, horaAberta, minimoNaHora, MINUTOS_POR_SLOT, presencaDosTurnos, PresencaPorSetor, SLOTS_POR_DIA, slotsDeTrabalho } from './cobertura';
+import { datasDoPeriodo, deMinutos, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
+import { minutosTrabalhados } from './validador';
+import { ConfigEscala, ModeloTurno, PerfilColaborador, RegrasTrabalhistas, SETORES, Setor, Turno } from './tipos';
+
+/**
+ * Gerador automático de escalas.
+ *
+ * Em duas etapas, sempre determinísticas (mesma entrada → mesma escala):
+ *  1. FOLGAS: semana a semana, escolhe os dias de folga de cada pessoa respeitando o modelo (5x2, 6x1,
+ *     12x36 ou personalizado), as folgas fixas cadastradas, o máximo de dias seguidos e deixando gente
+ *     suficiente em cada setor.
+ *  2. HORÁRIOS: dia a dia, escolhe para cada pessoa escalada uma janela (início, fim e pausa) e um setor.
+ *     É uma busca local: parte de uma escolha gulosa e a refina algumas vezes, sempre buscando menos horas
+ *     abaixo do mínimo, depois mais reforço no pico, depois menos gente sobrando.
+ *
+ * O que já foi editado à mão (turnos `fixos`) nunca é alterado — só entra na conta.
+ */
+
+export interface EntradaGerador {
+  inicio: string;
+  fim: string;
+  perfis: PerfilColaborador[];
+  modelos: ModeloTurno[];
+  config: ConfigEscala;
+  /** Lançamentos que devem ser mantidos como estão (edições manuais, trocas, ausências, folgas travadas). */
+  fixos: Turno[];
+  /** Turnos dos dias imediatamente anteriores ao período, para o descanso e a sequência de dias. */
+  anteriores?: Turno[];
+}
+
+const PESO_FALTA = 1000;
+const PESO_DESEJO = 20;
+const PESO_EXCESSO = 6;
+const CUSTO_SETOR_EXTRA = 25;
+const CUSTO_SUBSTITUTO = 60;
+const CUSTO_DESVIO_POR_MEIA_HORA = 3;
+const BONUS_MODELO = 2;
+const CUSTO_REPETIR = 2;
+const PASSADAS_REFINO = 4;
+/** Custo por meia hora acima da carga contratual da semana. */
+const CUSTO_HORA_EXTRA_POR_MEIA_HORA = 8;
+/** Entregas no pico vale mais que o balcão: falta de entregador é pedido parado na porta. */
+const PESO_SETOR: Record<Setor, number> = { ENTREGAS: 1.5, WHATSAPP: 1.2, BALCAO: 1 };
+
+const arred30 = (min: number) => Math.round(min / MINUTOS_POR_SLOT) * MINUTOS_POR_SLOT;
+const teto30 = (min: number) => Math.ceil(min / MINUTOS_POR_SLOT) * MINUTOS_POR_SLOT;
+
+export function setorHabilitado(p: PerfilColaborador, setor: Setor): boolean {
+  if (setor === p.setorPrincipal || p.setoresExtras.includes(setor)) return true;
+  return setor === 'ENTREGAS' && p.podeSubstituirEntrega && p.substitutoAtivo;
+}
+
+function folgasPorSemana(p: PerfilColaborador): number {
+  switch (p.modelo) {
+    case 'CINCO_DOIS':
+      return 2;
+    case 'SEIS_UM':
+      return 1;
+    case 'PERSONALIZADO':
+      return Math.max(0, Math.min(7, 7 - (p.diasTrabalhoSemana ?? 5)));
+    default:
+      return 0;
+  }
+}
+
+/** Minutos líquidos (sem intervalo) que a pessoa deve trabalhar num dia comum. */
+function alvoLiquido(p: PerfilColaborador, regras: RegrasTrabalhistas): number {
+  if (p.modelo === 'DOZE_TRINTA_SEIS') return 11 * 60;
+  const dias = 7 - folgasPorSemana(p);
+  return Math.min(regras.jornadaMaximaDiariaMin, Math.round(p.cargaSemanalMin / Math.max(1, dias)));
+}
+
+function intervaloExigido(liquido: number, p: PerfilColaborador, regras: RegrasTrabalhistas): number {
+  if (liquido > regras.jornadaParaIntervaloLongoMin) return Math.max(regras.intervaloLongoMin, p.intervaloMin ?? 0);
+  if (liquido > 4 * 60) return regras.intervaloCurtoMin;
+  return 0;
+}
+
+interface Janela {
+  inicio: number;
+  fim: number;
+  pausaIni: number | null;
+  pausaFim: number | null;
+  modelo: string | null;
+}
+
+interface Candidato extends Janela {
+  setor: Setor;
+  liquido: number;
+  custoPessoal: number;
+  slots: number[];
+  assinatura: string;
+}
+
+function posicoesDePausa(ini: number, fim: number, duracao: number): number[] {
+  const lo = teto30(ini + 180);
+  const hi = fim - 180 - duracao;
+  if (hi < lo) return [arred30(ini + (fim - ini - duracao) / 2)];
+  const todas: number[] = [];
+  for (let p = lo; p <= hi; p += 60) todas.push(p);
+  if (todas.length <= 5) return todas;
+  const passo = (todas.length - 1) / 4;
+  return [0, 1, 2, 3, 4].map((i) => todas[Math.round(i * passo)]);
+}
+
+/** Todas as janelas de horário possíveis para a pessoa naquele dia (ainda sem setor). */
+function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[], config: ConfigEscala): Janela[] {
+  const regras = config.regras;
+  const faixas = faixasDoDia(config, data).map((f) => ({ ini: paraMinutos(f.inicio), fim: paraMinutos(f.fim) }));
+  if (faixas.length === 0) return [];
+  const abertura = Math.min(...faixas.map((f) => f.ini));
+  const fechamento = Math.max(...faixas.map((f) => f.fim));
+  const dow = diaDaSemana(data);
+  const janelas: Janela[] = [];
+  const vistos = new Set<string>();
+  const nomeDoModelo = (ini: number, fim: number) => modelos.find((m) => m.ativo && paraMinutos(m.inicio) === ini && paraMinutos(m.fim) === fim)?.nome ?? null;
+
+  const adicionar = (ini: number, fim: number, duracaoPausa: number, pausaIni: number | null, modelo: string | null) => {
+    const chave = `${ini}-${fim}-${pausaIni}`;
+    if (vistos.has(chave) || fim <= ini) return;
+    vistos.add(chave);
+    janelas.push({ inicio: ini, fim, pausaIni, pausaFim: pausaIni === null ? null : pausaIni + duracaoPausa, modelo: modelo ?? nomeDoModelo(ini, fim) });
+  };
+
+  /** Janela com intervalo de `duracao` em várias posições (ou na lacuna entre faixas, quando for o caso). */
+  const comPausas = (ini: number, fim: number, duracao: number, modelo: string | null) => {
+    if (duracao <= 0) return adicionar(ini, fim, 0, null, modelo);
+    const lacuna = faixas.length > 1 ? faixas.slice(1).map((f, i) => ({ de: faixas[i].fim, ate: f.ini })).find((l) => l.ate - l.de === duracao && ini <= l.de && fim >= l.ate) : undefined;
+    if (lacuna) return adicionar(ini, fim, duracao, lacuna.de, modelo);
+    posicoesDePausa(ini, fim, duracao).forEach((pos) => adicionar(ini, fim, duracao, pos, modelo));
+  };
+
+  if (p.horarioFixo && p.horarioHabitual) {
+    const ini = paraMinutos(p.horarioHabitual.inicio);
+    const fim = paraMinutos(p.horarioHabitual.fim);
+    comPausas(ini, fim, p.intervaloMin ?? intervaloExigido(fim - ini, p, regras), null);
+    return janelas;
+  }
+
+  for (const m of modelos) {
+    if (!m.ativo || (m.dias.length > 0 && !m.dias.includes(dow))) continue;
+    comPausas(paraMinutos(m.inicio), paraMinutos(m.fim), m.intervaloMin, m.nome);
+  }
+
+  if (faixas.length === 1) {
+    const liquido = alvoLiquido(p, regras);
+    const pausa = intervaloExigido(liquido, p, regras);
+    const bruto = liquido + pausa;
+    if (fechamento - abertura <= bruto) {
+      comPausas(abertura, fechamento, pausa, null);
+    } else {
+      for (let ini = abertura; ini + bruto <= fechamento; ini += MINUTOS_POR_SLOT) comPausas(ini, ini + bruto, pausa, null);
+      comPausas(fechamento - bruto, fechamento, pausa, null);
+    }
+  } else {
+    // dia com horário partido (domingo): cada bloco sozinho, ou o dia todo com o intervalo na lacuna
+    for (const f of faixas) comPausas(f.ini, f.fim, intervaloExigido(f.fim - f.ini, p, regras), null);
+    const lacunas = faixas.slice(1).reduce((acc, f, i) => acc + (f.ini - faixas[i].fim), 0);
+    const liquidoDia = fechamento - abertura - lacunas;
+    if (liquidoDia <= regras.jornadaMaximaDiariaMin && lacunas > 0) comPausas(abertura, fechamento, lacunas, null);
+  }
+  return janelas;
+}
+
+interface Contexto {
+  datas: string[];
+  config: ConfigEscala;
+  perfis: PerfilColaborador[];
+  modelos: ModeloTurno[];
+}
+
+const chaveDia = (usuarioId: string, data: string) => `${usuarioId}|${data}`;
+
+// ------------------------------------------------------------------ folgas
+
+function pico(config: ConfigEscala, data: string, setor: Setor): number {
+  let maior = 0;
+  for (let h = 0; h < 24; h++) maior = Math.max(maior, minimoNaHora(config, data, setor, h));
+  return maior;
+}
+
+/** Soma dos mínimos hora a hora: quantas horas-pessoa o setor precisa no dia. */
+function horasNecessarias(config: ConfigEscala, data: string, setor: Setor): number {
+  let total = 0;
+  for (let h = 0; h < 24; h++) total += minimoNaHora(config, data, setor, h);
+  return total;
+}
+
+const HORAS_POR_PESSOA_NO_DIA = 8;
+
+function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anteriores: Turno[]): Map<string, Set<string>> {
+  const { datas, config, perfis } = ctx;
+  const folga = new Map<string, Set<string>>(); // data -> quem está sem trabalhar
+  const marcar = (data: string, usuarioId: string) => {
+    if (!folga.has(data)) folga.set(data, new Set());
+    folga.get(data)!.add(usuarioId);
+  };
+
+  const ultimaFolga = new Map<string, string>();
+  for (const t of anteriores) if (t.tipo !== 'TRABALHO' && (!ultimaFolga.has(t.usuarioId) || ultimaFolga.get(t.usuarioId)! < t.data)) ultimaFolga.set(t.usuarioId, t.data);
+  const domingosFolgados = new Map<string, number>();
+
+  // fixos que já são folga/ausência
+  for (const [chave, t] of fixosPorDia) {
+    if (t.tipo !== 'TRABALHO') marcar(t.data, chave.split('|')[0]);
+  }
+
+  const ordemSetor = (s: Setor) => (s === 'ENTREGAS' ? 0 : s === 'WHATSAPP' ? 1 : 2);
+  const ordenados = [...perfis].sort((a, b) => ordemSetor(a.setorPrincipal) - ordemSetor(b.setorPrincipal) || a.nome.localeCompare(b.nome, 'pt-BR'));
+
+  // 12x36: alterna os dias; metade da equipe em cada fase
+  const doze = ordenados.filter((p) => p.modelo === 'DOZE_TRINTA_SEIS');
+  doze.forEach((p, i) => {
+    for (const data of datas) {
+      if (fixosPorDia.has(chaveDia(p.usuarioId, data))) continue;
+      const dias = diferencaDias('1970-01-01', data);
+      if ((dias + i) % 2 !== 0) marcar(data, p.usuarioId);
+    }
+  });
+
+  const capazes = (setor: Setor) => ordenados.filter((p) => setorHabilitado(p, setor));
+  const semanas = new Map<string, string[]>();
+  for (const data of datas) {
+    const chave = segundaDaSemana(data);
+    semanas.set(chave, [...(semanas.get(chave) ?? []), data]);
+  }
+
+  const custoDoDia = (data: string, usuarioId: string): number => {
+    const dow = diaDaSemana(data);
+    const jaFolgam = folga.get(data)?.size ?? 0;
+    let custo = 10 * jaFolgam * (dow === 0 ? 2 : dow === 6 ? 1.4 : 1);
+    for (const setor of SETORES) {
+      const necessario = pico(config, data, setor);
+      if (necessario === 0) continue;
+      const disponiveis = capazes(setor).filter((p) => p.usuarioId !== usuarioId && !folga.get(data)?.has(p.usuarioId)).length;
+      if (disponiveis < necessario) custo += PESO_FALTA * (necessario - disponiveis);
+      // além de ter alguém, tem que ter gente para as horas do dia (um entregador sozinho não cobre 14h)
+      const pessoasParaAsHoras = Math.ceil(horasNecessarias(config, data, setor) / HORAS_POR_PESSOA_NO_DIA);
+      if (disponiveis < pessoasParaAsHoras) custo += 40 * (pessoasParaAsHoras - disponiveis);
+    }
+    if (dow === 0) custo += 6 * (domingosFolgados.get(usuarioId) ?? 0);
+    return custo;
+  };
+
+  for (const [, diasDaSemana] of semanas) {
+    for (const p of ordenados) {
+      if (p.modelo === 'DOZE_TRINTA_SEIS') continue;
+      const quota = Math.round((folgasPorSemana(p) * diasDaSemana.length) / 7);
+      const jaFolga = diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).length;
+      let faltam = quota - jaFolga;
+      const livres = diasDaSemana.filter((d) => !fixosPorDia.has(chaveDia(p.usuarioId, d)) && !folga.get(d)?.has(p.usuarioId));
+      if (faltam <= 0 || livres.length === 0) {
+        diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).forEach((d) => ultimaFolga.set(p.usuarioId, d));
+        continue;
+      }
+      faltam = Math.min(faltam, livres.length);
+
+      // folgas fixas cadastradas valem primeiro
+      const preferidos = livres.filter((d) => p.diasFolga.includes(diaDaSemana(d))).slice(0, faltam);
+      for (const d of preferidos) {
+        marcar(d, p.usuarioId);
+        if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
+      }
+      faltam -= preferidos.length;
+
+      if (faltam > 0) {
+        const candidatos = livres.filter((d) => !preferidos.includes(d));
+        const combos = combinacoes(candidatos, Math.min(faltam, candidatos.length));
+        const maxSeguidos = config.regras.maxDiasConsecutivos;
+        const anterior = diasDaSemana
+          .filter((d) => folga.get(d)?.has(p.usuarioId))
+          .concat(ultimaFolga.has(p.usuarioId) ? [ultimaFolga.get(p.usuarioId)!] : [])
+          .sort();
+        let melhor: { custo: number; dias: string[] } | null = null;
+        let melhorSemRegra: { custo: number; dias: string[] } | null = null;
+        for (const combo of combos) {
+          let custo = combo.reduce((acc, d) => acc + custoDoDia(d, p.usuarioId), 0);
+          if (combo.length === 2 && diferencaDias(combo[0], combo[1]) === 1) custo -= 8;
+          if (!melhorSemRegra || custo < melhorSemRegra.custo) melhorSemRegra = { custo, dias: combo };
+          // sequência de trabalho entre a folga anterior e a primeira do combo
+          const todas = [...anterior, ...combo].sort();
+          let ok = true;
+          for (let i = 1; i < todas.length; i++) if (diferencaDias(todas[i - 1], todas[i]) - 1 > maxSeguidos) ok = false;
+          if (ok && (!melhor || custo < melhor.custo)) melhor = { custo, dias: combo };
+        }
+        const escolhido = melhor ?? melhorSemRegra;
+        for (const d of escolhido?.dias ?? []) {
+          marcar(d, p.usuarioId);
+          if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
+        }
+      }
+      diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).forEach((d) => ultimaFolga.set(p.usuarioId, d));
+    }
+  }
+  return folga;
+}
+
+function combinacoes<T>(itens: T[], k: number): T[][] {
+  if (k <= 0) return [[]];
+  const resultado: T[][] = [];
+  const base = [...itens];
+  const rec = (inicio: number, atual: T[]) => {
+    if (atual.length === k) {
+      resultado.push([...atual]);
+      return;
+    }
+    for (let i = inicio; i < base.length; i++) {
+      atual.push(base[i]);
+      rec(i + 1, atual);
+      atual.pop();
+    }
+  };
+  rec(0, []);
+  return resultado;
+}
+
+// ---------------------------------------------------------------- horários
+
+interface AlvosDoDia {
+  minimo: Record<Setor, number[]>;
+  desejado: Record<Setor, number[]>;
+  aberto: boolean[];
+}
+
+function alvosDoDia(config: ConfigEscala, data: string): AlvosDoDia {
+  const minimo = { BALCAO: [] as number[], WHATSAPP: [] as number[], ENTREGAS: [] as number[] };
+  const desejado = { BALCAO: [] as number[], WHATSAPP: [] as number[], ENTREGAS: [] as number[] };
+  const aberto: boolean[] = [];
+  for (let s = 0; s < SLOTS_POR_DIA; s++) {
+    const hora = Math.floor(s / 2);
+    aberto.push(horaAberta(config, data, hora));
+    for (const setor of SETORES) {
+      const m = minimoNaHora(config, data, setor, hora);
+      minimo[setor].push(m);
+      desejado[setor].push(m + (m > 0 ? extraDeReforcoNaHora(config, data, setor, hora) : 0));
+    }
+  }
+  return { minimo, desejado, aberto };
+}
+
+function custoCobertura(presenca: PresencaPorSetor, alvos: AlvosDoDia): number {
+  let custo = 0;
+  for (const setor of SETORES) {
+    for (let s = 0; s < SLOTS_POR_DIA; s++) {
+      const p = presenca[setor][s];
+      if (!alvos.aberto[s]) {
+        custo += p * PESO_FALTA;
+        continue;
+      }
+      const min = alvos.minimo[setor][s];
+      const des = alvos.desejado[setor][s];
+      if (p < min) custo += (min - p) * PESO_FALTA * PESO_SETOR[setor];
+      if (p < des) custo += (des - p) * PESO_DESEJO * PESO_SETOR[setor];
+      else if (p > des) custo += (p - des) * PESO_EXCESSO;
+    }
+  }
+  return custo;
+}
+
+function aplicar(presenca: PresencaPorSetor, c: Candidato, sinal: 1 | -1) {
+  for (const s of c.slots) presenca[c.setor][s] += sinal;
+}
+
+export function gerarEscala(entrada: EntradaGerador): Turno[] {
+  const { inicio, fim, config, modelos } = entrada;
+  const perfis = entrada.perfis.filter((p) => p.ativo);
+  const datas = datasDoPeriodo(inicio, fim);
+  const regras = config.regras;
+  const ctx: Contexto = { datas, config, perfis, modelos };
+
+  const fixosPorDia = new Map<string, Turno>();
+  for (const t of entrada.fixos) if (t.data >= inicio && t.data <= fim) fixosPorDia.set(chaveDia(t.usuarioId, t.data), t);
+
+  const anteriores = entrada.anteriores ?? [];
+  const ultimoTrabalho = new Map<string, { data: string; fim: number }>();
+  for (const t of [...anteriores].sort((a, b) => a.data.localeCompare(b.data))) {
+    if (t.tipo === 'TRABALHO' && t.fim) ultimoTrabalho.set(t.usuarioId, { data: t.data, fim: paraMinutos(t.fim) });
+  }
+
+  // minutos já comprometidos por pessoa em cada semana (segunda a domingo): fixos do período e dias anteriores
+  const minutosNaSemana = new Map<string, number>();
+  const somarSemana = (t: Turno) => {
+    const chave = `${t.usuarioId}|${segundaDaSemana(t.data)}`;
+    minutosNaSemana.set(chave, (minutosNaSemana.get(chave) ?? 0) + minutosTrabalhados(t));
+  };
+  anteriores.forEach(somarSemana);
+  fixosPorDia.forEach(somarSemana);
+
+  const folga = planejarFolgas(ctx, fixosPorDia, anteriores);
+  const usos = new Map<string, number>();
+  const resultado: Turno[] = [];
+  const ordemSetor = (s: Setor) => (s === 'ENTREGAS' ? 0 : s === 'WHATSAPP' ? 1 : 2);
+  const ordenados = [...perfis].sort((a, b) => ordemSetor(a.setorPrincipal) - ordemSetor(b.setorPrincipal) || a.nome.localeCompare(b.nome, 'pt-BR'));
+
+  for (const data of datas) {
+    const alvos = alvosDoDia(config, data);
+    const amanha = somarDias(data, 1);
+    const turnosFixosDoDia: Turno[] = [];
+    const livres: PerfilColaborador[] = [];
+
+    for (const p of ordenados) {
+      const fixo = fixosPorDia.get(chaveDia(p.usuarioId, data));
+      if (fixo) {
+        turnosFixosDoDia.push(fixo);
+        resultado.push(fixo);
+        if (fixo.tipo === 'TRABALHO' && fixo.fim) ultimoTrabalho.set(p.usuarioId, { data, fim: paraMinutos(fixo.fim) });
+      } else if (folga.get(data)?.has(p.usuarioId)) {
+        resultado.push(turnoDeFolga(p.usuarioId, data));
+      } else {
+        livres.push(p);
+      }
+    }
+
+    const presenca = presencaDosTurnos(turnosFixosDoDia);
+
+    const candidatosDe = (p: PerfilColaborador): Candidato[] => {
+      const alvo = alvoLiquido(p, regras);
+      const setores: Setor[] = [p.setorPrincipal, ...p.setoresExtras.filter((s) => s !== p.setorPrincipal)];
+      if (p.podeSubstituirEntrega && p.substitutoAtivo && !setores.includes('ENTREGAS')) setores.push('ENTREGAS');
+      const janelas = janelasDoDia(p, data, modelos, config);
+      const ultimo = ultimoTrabalho.get(p.usuarioId);
+      const proximoFixo = fixosPorDia.get(chaveDia(p.usuarioId, amanha));
+      const descansoMin = regras.descansoMinimoHoras * 60;
+
+      const acumulado = minutosNaSemana.get(`${p.usuarioId}|${segundaDaSemana(data)}`) ?? 0;
+      const todos: Candidato[] = [];
+      for (const j of janelas) {
+        const liquido = j.fim - j.inicio - (j.pausaIni !== null && j.pausaFim !== null ? j.pausaFim - j.pausaIni : 0);
+        for (const setor of setores) {
+          const custoSetor = setor === p.setorPrincipal ? 0 : p.setoresExtras.includes(setor) ? CUSTO_SETOR_EXTRA : CUSTO_SUBSTITUTO;
+          const desvio = p.horarioFixo ? 0 : (Math.abs(liquido - alvo) / MINUTOS_POR_SLOT) * CUSTO_DESVIO_POR_MEIA_HORA;
+          todos.push({
+            ...j,
+            setor,
+            liquido,
+            custoPessoal: custoSetor + desvio - (j.modelo ? BONUS_MODELO : 0) + (Math.max(0, acumulado + liquido - p.cargaSemanalMin) / MINUTOS_POR_SLOT) * CUSTO_HORA_EXTRA_POR_MEIA_HORA,
+            slots: slotsDeTrabalho({ inicio: deMinutos(j.inicio), fim: deMinutos(j.fim), intervaloInicio: j.pausaIni === null ? null : deMinutos(j.pausaIni), intervaloFim: j.pausaFim === null ? null : deMinutos(j.pausaFim) }),
+            assinatura: `${j.inicio}-${j.fim}-${setor}`,
+          });
+        }
+      }
+      const respeitaDescanso = (c: Candidato) => {
+        if (ultimo && diferencaDias(ultimo.data, data) === 1 && 1440 - ultimo.fim + c.inicio < descansoMin) return false;
+        if (proximoFixo?.tipo === 'TRABALHO' && proximoFixo.inicio && 1440 - c.fim + paraMinutos(proximoFixo.inicio) < descansoMin) return false;
+        return true;
+      };
+      const cabeNaSemana = (c: Candidato) => p.modelo === 'DOZE_TRINTA_SEIS' || acumulado + c.liquido <= regras.jornadaMaximaSemanalMin;
+      const validos = todos.filter((c) => respeitaDescanso(c) && cabeNaSemana(c));
+      const soDescanso = todos.filter(respeitaDescanso);
+      return validos.length > 0 ? validos : soDescanso.length > 0 ? soDescanso : todos;
+    };
+
+    const candidatos = new Map<string, Candidato[]>(livres.map((p) => [p.usuarioId, candidatosDe(p)]));
+    const escolha = new Map<string, Candidato>();
+
+    const melhorPara = (p: PerfilColaborador): Candidato | null => {
+      let melhor: Candidato | null = null;
+      let melhorCusto = Infinity;
+      for (const c of candidatos.get(p.usuarioId) ?? []) {
+        aplicar(presenca, c, 1);
+        const custo = custoCobertura(presenca, alvos) + c.custoPessoal + (usos.get(`${p.usuarioId}|${c.assinatura}`) ?? 0) * CUSTO_REPETIR;
+        aplicar(presenca, c, -1);
+        if (custo < melhorCusto) {
+          melhorCusto = custo;
+          melhor = c;
+        }
+      }
+      return melhor;
+    };
+
+    for (const p of livres) {
+      const c = melhorPara(p);
+      if (c) {
+        escolha.set(p.usuarioId, c);
+        aplicar(presenca, c, 1);
+      }
+    }
+    for (let passada = 0; passada < PASSADAS_REFINO; passada++) {
+      let mudou = false;
+      for (const p of livres) {
+        const atual = escolha.get(p.usuarioId);
+        if (atual) aplicar(presenca, atual, -1);
+        const novo = melhorPara(p);
+        if (novo) {
+          aplicar(presenca, novo, 1);
+          if (novo !== atual) mudou = true;
+          escolha.set(p.usuarioId, novo);
+        }
+      }
+      if (!mudou) break;
+    }
+
+    const entregadoresDeFolga = ordenados.filter((p) => p.setorPrincipal === 'ENTREGAS' && folga.get(data)?.has(p.usuarioId));
+    for (const p of livres) {
+      const c = escolha.get(p.usuarioId);
+      if (!c) {
+        resultado.push(turnoDeFolga(p.usuarioId, data, 'Loja fechada neste dia.'));
+        continue;
+      }
+      usos.set(`${p.usuarioId}|${c.assinatura}`, (usos.get(`${p.usuarioId}|${c.assinatura}`) ?? 0) + 1);
+      const semanaChave = `${p.usuarioId}|${segundaDaSemana(data)}`;
+      minutosNaSemana.set(semanaChave, (minutosNaSemana.get(semanaChave) ?? 0) + c.liquido);
+      ultimoTrabalho.set(p.usuarioId, { data, fim: c.fim });
+      const foraDaFuncao = c.setor !== p.setorPrincipal && c.setor === 'ENTREGAS';
+      const cobrindo = foraDaFuncao ? entregadoresDeFolga[0]?.usuarioId ?? null : null;
+      resultado.push({
+        usuarioId: p.usuarioId,
+        data,
+        tipo: 'TRABALHO',
+        inicio: deMinutos(c.inicio),
+        fim: deMinutos(c.fim),
+        intervaloInicio: c.pausaIni === null ? null : deMinutos(c.pausaIni),
+        intervaloFim: c.pausaFim === null ? null : deMinutos(c.pausaFim),
+        setor: c.setor,
+        funcao: foraDaFuncao ? (cobrindo ? 'SUBSTITUTO' : 'REFORCO') : null,
+        cobrindoUsuarioId: cobrindo,
+        reforco: foraDaFuncao,
+        modeloNome: c.modelo,
+        origem: 'AUTO',
+        observacao: null,
+      });
+    }
+  }
+  return resultado.sort((a, b) => a.data.localeCompare(b.data) || a.usuarioId.localeCompare(b.usuarioId));
+}
+
+export function turnoDeFolga(usuarioId: string, data: string, observacao: string | null = null): Turno {
+  return {
+    usuarioId,
+    data,
+    tipo: 'FOLGA',
+    inicio: null,
+    fim: null,
+    intervaloInicio: null,
+    intervaloFim: null,
+    setor: null,
+    funcao: null,
+    cobrindoUsuarioId: null,
+    reforco: false,
+    modeloNome: null,
+    origem: 'AUTO',
+    observacao,
+  };
+}
