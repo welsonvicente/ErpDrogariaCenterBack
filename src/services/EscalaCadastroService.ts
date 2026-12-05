@@ -68,10 +68,32 @@ export class EscalaCadastroService {
   }
 
   static async salvarConfig(organizacaoId: string, dto: ConfigEscalaDTO, autor: AutorEscala): Promise<ConfigEscala> {
-    const config = dto as ConfigEscala;
+    // os dias fechados têm botão próprio (no calendário): salvar as regras não pode apagá-los
+    const atual = await this.obterConfig(organizacaoId);
+    const config: ConfigEscala = { ...(dto as ConfigEscala), diasFechados: atual.diasFechados ?? [] };
     await repoConfig().save(repoConfig().create({ organizacaoId, config }));
     await AuditoriaService.registrar(organizacaoId, autor, 'escala.config_alterada', 'Regras do gerador de escalas alteradas.');
     return config;
+  }
+
+  /** Marca a loja como fechada numa data (se já estava, só atualiza o motivo). */
+  static async fecharDia(organizacaoId: string, data: string, motivo: string | null, autor: AutorEscala): Promise<ConfigEscala> {
+    const config = await this.obterConfig(organizacaoId);
+    const outros = (config.diasFechados ?? []).filter((d) => d.data !== data);
+    const nova: ConfigEscala = { ...config, diasFechados: [...outros, { data, motivo: motivo?.trim() || null }].sort((a, b) => a.data.localeCompare(b.data)) };
+    await repoConfig().save(repoConfig().create({ organizacaoId, config: nova }));
+    await AuditoriaService.registrar(organizacaoId, autor, 'escala.dia_fechado', `Loja fechada em ${data.split('-').reverse().join('/')}${motivo?.trim() ? ` (${motivo.trim()})` : ''}.`);
+    return nova;
+  }
+
+  /** Volta a abrir a loja numa data fechada antes. */
+  static async reabrirDia(organizacaoId: string, data: string, autor: AutorEscala): Promise<ConfigEscala> {
+    const config = await this.obterConfig(organizacaoId);
+    if (!(config.diasFechados ?? []).some((d) => d.data === data)) throw AppError.notFound('Dia fechado', data);
+    const nova: ConfigEscala = { ...config, diasFechados: (config.diasFechados ?? []).filter((d) => d.data !== data) };
+    await repoConfig().save(repoConfig().create({ organizacaoId, config: nova }));
+    await AuditoriaService.registrar(organizacaoId, autor, 'escala.dia_reaberto', `Loja reaberta em ${data.split('-').reverse().join('/')}.`);
+    return nova;
   }
 
   // ------------------------------------------------------------ colaboradores

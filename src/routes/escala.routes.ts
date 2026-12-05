@@ -38,6 +38,9 @@ gestao.post('/trocas/:id/decidir', asyncHandler(EscalaGestaoController.decidirTr
 gestao.get('/relatorio', asyncHandler(EscalaGestaoController.relatorio));
 gestao.get('/relatorio/exportar', asyncHandler(EscalaGestaoController.exportarRelatorio));
 
+gestao.post('/dias-fechados', asyncHandler(EscalaGestaoController.fecharDia));
+gestao.delete('/dias-fechados/:data', asyncHandler(EscalaGestaoController.reabrirDia));
+gestao.get('/capacidade', asyncHandler(EscalaGestaoController.capacidade));
 gestao.get('/', asyncHandler(EscalaGestaoController.listar));
 gestao.post('/gerar', asyncHandler(EscalaGestaoController.gerar));
 gestao.get('/:id', asyncHandler(EscalaGestaoController.detalhe));
@@ -48,6 +51,7 @@ gestao.post('/:id/aprovar', asyncHandler(EscalaGestaoController.aprovar));
 gestao.post('/:id/publicar', asyncHandler(EscalaGestaoController.publicar));
 gestao.post('/:id/arquivar', asyncHandler(EscalaGestaoController.arquivar));
 gestao.post('/:id/duplicar', asyncHandler(EscalaGestaoController.duplicar));
+gestao.patch('/:id', asyncHandler(EscalaGestaoController.renomear));
 gestao.delete('/:id', asyncHandler(EscalaGestaoController.excluir));
 gestao.get('/:id/historico', asyncHandler(EscalaGestaoController.historico));
 gestao.get('/:id/versoes', asyncHandler(EscalaGestaoController.versoes));

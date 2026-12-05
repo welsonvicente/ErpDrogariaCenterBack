@@ -66,6 +66,11 @@ export interface RegrasTrabalhistas {
   toleranciaCargaMin: number;
 }
 
+export interface DiaFechado {
+  data: string;
+  motivo: string | null;
+}
+
 export interface ConfigEscala {
   funcionamento: { semana: Faixa[]; domingo: Faixa[] };
   minimos: { semana: MinimosPorSetor; domingo: MinimosPorSetor };
@@ -81,6 +86,8 @@ export interface ConfigEscala {
   garantirCobertura?: boolean;
   /** Pedidos de troca com um colega só chegam ao gerente depois que o colega aceita (padrão: sim). */
   trocas?: { exigirAceiteColega: boolean };
+  /** Dias em que a loja não abre (feriado, obra, evento…): ninguém é escalado e nenhum setor exige gente. */
+  diasFechados?: DiaFechado[];
 }
 
 /** Situação do colaborador: só ATIVO entra nas escalas; as demais tiram a pessoa do gerador. */
@@ -177,6 +184,12 @@ export interface Conflito {
   /** Hora cheia (início) quando o conflito é de cobertura. */
   deHora?: number;
   ateHora?: number;
+  /** Números por trás da mensagem, para a tela resumir sem ler o texto: horas da semana/dia, o que era esperado e quantos faltam. */
+  minutos?: number;
+  referenciaMin?: number;
+  falta?: number;
+  /** Pessoas que o setor exige no horário (cobertura insuficiente). */
+  exigido?: number;
 }
 
 export type StatusCobertura = 'FECHADO' | 'FALTA' | 'MINIMO' | 'ADEQUADA' | 'REFORCO' | 'EXCESSO';

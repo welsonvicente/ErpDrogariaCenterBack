@@ -4,11 +4,12 @@ import { GerarEscalaDTO, TurnoDTO } from '../dtos/escala.dto';
 import { Escala, EscalaAusencia, EscalaHistorico, EscalaTroca, EscalaTurno, EscalaVersao, StatusEscala } from '../models/Escala';
 import { Usuario } from '../models/Usuario';
 import { AppError } from '../utils/AppError';
+import { analisarCapacidade } from '../utils/escalas/capacidade';
 import { calcularCobertura } from '../utils/escalas/cobertura';
 import { gerarEscala, turnoDeFolga } from '../utils/escalas/gerador';
 import { comModeloForcado } from '../utils/escalas/modelos';
 import { datasDoPeriodo, diferencaDias, somarDias } from '../utils/escalas/tempo';
-import { ConfigEscala, Conflito, PerfilColaborador, Turno } from '../utils/escalas/tipos';
+import { ConfigEscala, Conflito, ModeloEscala, PerfilColaborador, Turno } from '../utils/escalas/tipos';
 import { metricasDeCobertura } from '../utils/escalas/metricas';
 import { minutosTrabalhados, resumoDeConflitos, validarEscala } from '../utils/escalas/validador';
 import { AuditoriaService } from './AuditoriaService';
@@ -163,6 +164,14 @@ export class EscalaService {
     manuaisLivres.forEach((t) => usadas.add(chave(t)));
     const aprovados = (await this.fixosAprovados(organizacaoId, inicio, fim, ids)).filter((t) => !usadas.has(chave(t)));
     return [...ausencias, ...manuaisLivres, ...aprovados];
+  }
+
+  /** "A equipe dá conta?": compara o que a loja exige com o que a equipe entrega no período, antes de gerar. */
+  static async capacidade(organizacaoId: string, inicio: string, fim: string, modelo?: ModeloEscala) {
+    const config = await EscalaCadastroService.obterConfig(organizacaoId);
+    const perfis = comModeloForcado(await EscalaCadastroService.carregarPerfis(organizacaoId), modelo, config.cargaCincoDoisMin);
+    const ausencias = (await repoAusencia().find({ where: { organizacaoId } })).filter((a) => a.dataFim >= inicio && a.dataInicio <= fim);
+    return analisarCapacidade({ inicio, fim, perfis, config, ausencias });
   }
 
   static async gerar(organizacaoId: string, dto: GerarEscalaDTO, autor: AutorEscala) {
@@ -355,6 +364,16 @@ export class EscalaService {
     await repoHistorico().insert({ organizacaoId, escalaId: id, versao: escala.versao, acao: 'escala.arquivada', autorNome: autor.nome });
     await AuditoriaService.registrar(organizacaoId, autor, 'escala.arquivada', escala.nome);
     return this.detalhe(organizacaoId, id);
+  }
+
+  /** Muda só o nome da escala (o desenho dos turnos fica como está). */
+  static async renomear(organizacaoId: string, id: string, nome: string, autor: AutorEscala) {
+    const escala = await this.obter(organizacaoId, id);
+    if (escala.nome === nome) return escala;
+    await repoEscala().update({ id, organizacaoId }, { nome });
+    await repoHistorico().insert({ organizacaoId, escalaId: id, versao: escala.versao, acao: 'escala.renomeada', antes: { nome: escala.nome }, depois: { nome }, autorNome: autor.nome });
+    await AuditoriaService.registrar(organizacaoId, autor, 'escala.renomeada', `${escala.nome} → ${nome}`);
+    return { ...escala, nome };
   }
 
   static async excluir(organizacaoId: string, id: string, autor: AutorEscala) {

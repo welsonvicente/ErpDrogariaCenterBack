@@ -1,4 +1,5 @@
 import { CoberturaDia, CoberturaHora, ConfigEscala, Faixa, SETORES, Setor, StatusCobertura, Turno } from './tipos';
+import { feriadoDe } from './feriados';
 import { diaDaSemana, paraMinutos } from './tempo';
 
 /** A cobertura é medida em meias horas: uma pessoa só conta no bloco em que está presente por pelo menos metade dele. */
@@ -7,11 +8,18 @@ export const SLOTS_POR_DIA = (24 * 60) / MINUTOS_POR_SLOT;
 
 export type PerfilDia = 'semana' | 'domingo';
 
+/** Domingo e feriado nacional usam o mesmo perfil: horário, mínimos e turno fixo de domingo. */
 export function perfilDoDia(data: string): PerfilDia {
-  return diaDaSemana(data) === 0 ? 'domingo' : 'semana';
+  return diaDaSemana(data) === 0 || !!feriadoDe(data) ? 'domingo' : 'semana';
+}
+
+/** A loja foi marcada como fechada neste dia (feriado, obra…). */
+export function diaFechado(config: ConfigEscala, data: string): boolean {
+  return (config.diasFechados ?? []).some((d) => d.data === data);
 }
 
 export function faixasDoDia(config: ConfigEscala, data: string): Faixa[] {
+  if (diaFechado(config, data)) return [];
   return config.funcionamento[perfilDoDia(data)];
 }
 
@@ -34,6 +42,7 @@ export function slotsDeTrabalho(t: Pick<Turno, 'inicio' | 'fim' | 'intervaloInic
 }
 
 export function minimoNaHora(config: ConfigEscala, data: string, setor: Setor, hora: number): number {
+  if (diaFechado(config, data)) return 0;
   const configurado = config.minimos[perfilDoDia(data)][setor][String(hora)] ?? 0;
   // garantia: em todo o horário de funcionamento, ao menos uma pessoa em cada setor (balcão, entregas e WhatsApp)
   if (config.garantirCobertura !== false && horaAberta(config, data, hora)) return Math.max(1, configurado);
@@ -41,6 +50,7 @@ export function minimoNaHora(config: ConfigEscala, data: string, setor: Setor, h
 }
 
 export function extraDeReforcoNaHora(config: ConfigEscala, data: string, setor: Setor, hora: number): number {
+  if (diaFechado(config, data)) return 0;
   const dow = diaDaSemana(data);
   let extra = 0;
   for (const r of config.reforcos) {

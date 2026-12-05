@@ -447,6 +447,142 @@ describe('/api/escalas', () => {
     });
   });
 
+  describe('renomear e excluir', () => {
+    it('renomeia só o nome (turnos intactos), registra no histórico e valida o nome', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      await montarEquipe(org.id, token, 3, 1);
+      const escala = (await gerar(token)).body.escala;
+      const antes = (await api.get('/' + escala.id)).body.turnos;
+      const r = await request(app).patch('/api/escalas/' + escala.id).set('Authorization', 'Bearer ' + token).send({ nome: '  Semana de Natal  ' });
+      expect(r.status).toBe(200);
+      expect(r.body.nome).toBe('Semana de Natal');
+      const depois = (await api.get('/' + escala.id)).body;
+      expect(depois.escala.nome).toBe('Semana de Natal');
+      expect(depois.turnos).toEqual(antes);
+      expect((await request(app).patch('/api/escalas/' + escala.id).set('Authorization', 'Bearer ' + token).send({ nome: 'a' })).status).toBe(422);
+      expect((await request(app).patch('/api/escalas/' + escala.id).set('Authorization', 'Bearer ' + token).send({})).status).toBe(422);
+    });
+
+    it('exclui um rascunho; publicada só depois de arquivada', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      await montarEquipe(org.id, token, 3, 1);
+      const rascunho = (await gerar(token)).body.escala;
+      expect((await api.del('/' + rascunho.id)).status).toBe(204);
+      expect((await api.get('/' + rascunho.id)).status).toBe(404);
+
+      const publicada = (await gerar(token)).body.escala;
+      await api.post('/' + publicada.id + '/publicar', { confirmarConflitos: true });
+      expect((await api.del('/' + publicada.id)).status).toBe(409);
+      expect((await api.post('/' + publicada.id + '/arquivar')).status).toBe(200);
+      expect((await api.del('/' + publicada.id)).status).toBe(204);
+    });
+  });
+
+  describe('loja fechada num dia', () => {
+    type T = { usuarioId: string; data: string; tipo: string; observacao: string | null };
+
+    it('fecha o dia, refaz o rascunho (todos de folga, sem conflito de cobertura) e reabrir volta a escalar', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      await montarEquipe(org.id, token, 6, 2);
+      const escala = (await gerar(token)).body.escala;
+      const antes = (await api.get('/' + escala.id)).body.turnos as T[];
+      expect(antes.filter((t) => t.data === '2026-12-09' && t.tipo === 'TRABALHO').length).toBeGreaterThan(3);
+
+      const r = await api.post('/dias-fechados', { data: '2026-12-09', motivo: 'Inventário' });
+      expect(r.status).toBe(200);
+      expect(r.body.reorganizadas.map((e: { id: string }) => e.id)).toEqual([escala.id]);
+
+      const det = (await api.get('/' + escala.id)).body;
+      const doDia = (det.turnos as T[]).filter((t) => t.data === '2026-12-09');
+      expect(doDia).toHaveLength(8);
+      expect(doDia.every((t) => t.tipo === 'FOLGA' && t.observacao === 'Loja fechada neste dia.')).toBe(true);
+      expect(det.config.diasFechados).toEqual([{ data: '2026-12-09', motivo: 'Inventário' }]);
+      expect((det.conflitos as Array<{ data?: string; tipo: string }>).filter((c) => c.data === '2026-12-09' && c.tipo.includes('COBERTURA'))).toEqual([]);
+
+      // salvar as regras não apaga os dias fechados
+      const cfg = (await api.get('/config')).body;
+      expect((await api.put('/config', cfg)).status).toBe(200);
+      expect((await api.get('/config')).body.diasFechados).toHaveLength(1);
+
+      const volta = await api.del('/dias-fechados/2026-12-09');
+      expect(volta.status).toBe(200);
+      const depois = (await api.get('/' + escala.id)).body.turnos as T[];
+      expect(depois.filter((t) => t.data === '2026-12-09' && t.tipo === 'TRABALHO').length).toBeGreaterThan(3);
+      expect((await api.get('/config')).body.diasFechados).toEqual([]);
+      expect((await api.del('/dias-fechados/2026-12-09')).status).toBe(404);
+    });
+
+    it('numa escala já publicada, quem trabalhava no dia passa para folga e é avisado; o resto não muda', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      await montarEquipe(org.id, token, 6, 2);
+      const escala = (await gerar(token)).body.escala;
+      await api.post('/' + escala.id + '/publicar', { confirmarConflitos: true });
+      const antes = (await api.get('/' + escala.id)).body.turnos as T[];
+      const trabalhavam = antes.filter((t) => t.data === '2026-12-10' && t.tipo === 'TRABALHO');
+      const outroDia = antes.filter((t) => t.data === '2026-12-11');
+
+      const r = await api.post('/dias-fechados', { data: '2026-12-10' });
+      expect(r.status).toBe(200);
+      expect(r.body.reorganizadas).toEqual([]);
+      expect(r.body.publicadasAjustadas).toEqual([expect.objectContaining({ id: escala.id, pessoas: trabalhavam.length })]);
+
+      const depois = (await api.get('/' + escala.id)).body.turnos as T[];
+      expect(depois.filter((t) => t.data === '2026-12-10' && t.tipo === 'TRABALHO')).toEqual([]);
+      expect(depois.filter((t) => t.data === '2026-12-11')).toEqual(outroDia);
+    });
+
+    it('valida a data e é só da gestão', async () => {
+      const { org, token } = await contexto();
+      expect((await chamar(token).post('/dias-fechados', { data: '2026-02-30' })).status).toBe(422);
+      expect((await chamar(token).post('/dias-fechados', {})).status).toBe(422);
+      const func = await criarFuncionario(org.id);
+      expect((await chamar(gerarToken(func)).post('/dias-fechados', { data: '2026-12-09' })).status).toBe(403);
+    });
+  });
+
+  describe('a equipe dá conta?', () => {
+    it('diz que não dá com uma equipe pequena, e dá com folga numa grande', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      await montarEquipe(org.id, token, 2, 1);
+      const pequena = await api.get('/capacidade?inicio=2026-12-07&fim=2026-12-13');
+      expect(pequena.status).toBe(200);
+      expect(pequena.body.veredicto).toBe('INSUFICIENTE');
+      expect(pequena.body.faltaMin).toBeGreaterThan(0);
+      expect(pequena.body.setores).toHaveLength(3);
+
+      await montarEquipe(org.id, token, 8, 4);
+      const grande = await api.get('/capacidade?inicio=2026-12-07&fim=2026-12-13');
+      expect(grande.body.veredicto).toBe('FOLGADA');
+      expect(grande.body.pessoasQueFaltam).toBe(0);
+    });
+
+    it('desconta as férias cadastradas e respeita o modelo escolhido', async () => {
+      const { org, token } = await contexto();
+      const api = chamar(token);
+      const ids = await montarEquipe(org.id, token, 4, 2);
+      const base = (await api.get('/capacidade?inicio=2026-12-07&fim=2026-12-13')).body;
+      await api.post('/ausencias', { usuarioId: ids[0], tipo: 'FERIAS', dataInicio: '2026-12-07', dataFim: '2026-12-13' });
+      const comFerias = (await api.get('/capacidade?inicio=2026-12-07&fim=2026-12-13')).body;
+      expect(comFerias.capacidadeMin).toBe(base.capacidadeMin - 44 * 60);
+      expect(comFerias.observacoes.join(' ')).toMatch(/férias|ausência/);
+      const cincoDois = (await api.get('/capacidade?inicio=2026-12-07&fim=2026-12-13&modelo=CINCO_DOIS')).body;
+      expect(cincoDois.capacidadeMin).toBeLessThan(comFerias.capacidadeMin); // 5x2 usa a carga de 42h
+    });
+
+    it('valida o período e é só da gestão', async () => {
+      const { org, token } = await contexto();
+      expect((await chamar(token).get('/capacidade?inicio=2026-12-13&fim=2026-12-07')).status).toBe(422);
+      expect((await chamar(token).get('/capacidade')).status).toBe(422);
+      const func = await criarFuncionario(org.id);
+      expect((await chamar(gerarToken(func)).get('/capacidade?inicio=2026-12-07&fim=2026-12-13')).status).toBe(403);
+    });
+  });
+
   it('registra na auditoria quem publicou', async () => {
     const { org, token } = await contexto();
     await montarEquipe(org.id, token, 2, 1);

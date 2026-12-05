@@ -1,9 +1,9 @@
 import { avisosDoModelo, comCargaDoCincoDois, comModeloForcado } from './modelos';
-import { calcularCobertura, minimoNaHora, slotsDeTrabalho } from './cobertura';
+import { calcularCobertura, minimoNaHora, perfilDoDia, slotsDeTrabalho } from './cobertura';
 import { configPadrao, MODELOS_TURNO_PADRAO } from './configPadrao';
-import { gerarEscala, turnoDeFolga } from './gerador';
+import { domingoFixo, gerarEscala, turnoDeFolga } from './gerador';
 import { datasDoPeriodo, diaDaSemana, diferencaDias, segundaDaSemana, somarDias } from './tempo';
-import { ModeloTurno, PerfilColaborador, Setor, Turno } from './tipos';
+import { ConfigEscala, ModeloTurno, PerfilColaborador, Setor, Turno } from './tipos';
 import { minutosTrabalhados, resumoDeConflitos, validarEscala } from './validador';
 
 const perfil = (id: string, setor: Setor, modelo: PerfilColaborador['modelo'], extra: Partial<PerfilColaborador> = {}): PerfilColaborador => ({
@@ -325,5 +325,189 @@ describe('gerador', () => {
     const nomeados = turnos.filter((t) => t.tipo === 'TRABALHO' && t.modeloNome);
     expect(nomeados.length).toBeGreaterThan(0);
     for (const t of nomeados) expect(modelos.some((m) => m.nome === t.modeloNome && m.inicio === t.inicio && m.fim === t.fim)).toBe(true);
+  });
+});
+
+describe('domingo fixo (08–12 e 15–20) e compensação na semana', () => {
+  const config = configPadrao();
+  const gerar = (perfis = equipe()) => gerarEscala({ inicio: INICIO, fim: FIM, perfis, modelos, config, fixos: [] });
+  const domingos = ['2026-12-13', '2026-12-20'];
+
+  it('todo mundo que trabalha no domingo faz 08:00–20:00 com almoço de 12:00 às 15:00, qualquer que seja o horário da semana', () => {
+    // um deles com horário fixo de semana bem diferente
+    const perfis = equipe().map((p) => (p.usuarioId === 'B2' ? { ...p, horarioFixo: true, horarioHabitual: { inicio: '09:00', fim: '18:00' }, intervaloMin: 60 } : p));
+    const turnos = gerar(perfis).filter((t) => domingos.includes(t.data) && t.tipo === 'TRABALHO');
+    expect(turnos.length).toBeGreaterThan(0);
+    for (const t of turnos) {
+      expect([t.inicio, t.intervaloInicio, t.intervaloFim, t.fim]).toEqual(['08:00', '12:00', '15:00', '20:00']);
+    }
+  });
+
+  it('o domingo trabalhado tem 9h líquidas e nunca fica fora do horário da loja', () => {
+    const turnos = gerar().filter((t) => domingos.includes(t.data) && t.tipo === 'TRABALHO');
+    for (const t of turnos) expect(minutosTrabalhados(t)).toBe(9 * 60);
+    const conflitos = validarEscala({ inicio: INICIO, fim: FIM, turnos: gerar(), perfis: equipe(), config });
+    expect(conflitos.filter((c) => c.tipo === 'FORA_DO_FUNCIONAMENTO')).toEqual([]);
+  });
+
+  it('quem trabalha no domingo compensa a diferença nos outros dias: a semana fecha na carga contratual', () => {
+    const turnos = gerar();
+    for (const p of equipe()) {
+      for (const semana of [INICIO, '2026-12-14']) {
+        const doDomingo = turnos.some((t) => t.usuarioId === p.usuarioId && t.data === somarDias(semana, 6) && t.tipo === 'TRABALHO');
+        if (!doDomingo) continue;
+        const total = turnos.filter((t) => t.usuarioId === p.usuarioId && t.data >= semana && t.data <= somarDias(semana, 6)).reduce((acc, t) => acc + minutosTrabalhados(t), 0);
+        // a diferença do domingo sai dos outros dias: a semana nunca passa da carga (44h no teste) e fica perto dela
+        expect(total).toBeLessThanOrEqual(p.cargaSemanalMin + 30);
+        expect(total).toBeGreaterThanOrEqual(p.cargaSemanalMin - 3 * 60);
+      }
+    }
+  });
+
+  it('os dias de semana de quem trabalha no domingo ficam mais curtos que os de quem folga no domingo', () => {
+    const turnos = gerar();
+    const media = (usuarioId: string, semana: string) => {
+      const dias = turnos.filter((t) => t.usuarioId === usuarioId && t.data >= semana && t.data < somarDias(semana, 6) && t.tipo === 'TRABALHO');
+      return dias.reduce((acc, t) => acc + minutosTrabalhados(t), 0) / Math.max(1, dias.length);
+    };
+    const trabalha = equipe().find((p) => p.modelo === 'SEIS_UM' && turnos.some((t) => t.usuarioId === p.usuarioId && t.data === '2026-12-13' && t.tipo === 'TRABALHO'))!;
+    const folga = equipe().find((p) => p.modelo === 'SEIS_UM' && turnos.some((t) => t.usuarioId === p.usuarioId && t.data === '2026-12-13' && t.tipo === 'FOLGA'));
+    if (folga) expect(media(trabalha.usuarioId, INICIO)).toBeLessThan(media(folga.usuarioId, INICIO));
+    else expect(media(trabalha.usuarioId, INICIO)).toBeLessThan((44 * 60) / 6 + 1);
+  });
+
+  it('domingoFixo só vale com duas faixas; com uma faixa só o domingo segue a regra comum', () => {
+    expect(domingoFixo(config)).toEqual({ inicio: 480, fim: 1200, pausaIni: 720, pausaFim: 900, liquido: 540 });
+    expect(domingoFixo({ ...config, funcionamento: { ...config.funcionamento, domingo: [{ inicio: '08:00', fim: '20:00' }] } })).toBeNull();
+  });
+});
+
+describe('mês inteiro', () => {
+  const config = configPadrao();
+  const MES_INI = '2026-12-01';
+  const MES_FIM = '2026-12-31';
+  const mes = () => gerarEscala({ inicio: MES_INI, fim: MES_FIM, perfis: equipe(), modelos, config, fixos: [] });
+
+  it('gera os 31 dias para todo mundo, sem lacunas nem duplicidade, em poucos segundos', () => {
+    const t0 = Date.now();
+    const turnos = mes();
+    expect(Date.now() - t0).toBeLessThan(20000);
+    expect(turnos).toHaveLength(9 * 31);
+    expect(new Set(turnos.map((t) => `${t.usuarioId}|${t.data}`)).size).toBe(9 * 31);
+  });
+
+  it('respeita descanso, jornada, intervalo e dias seguidos ao longo do mês, inclusive nas semanas partidas nas pontas', () => {
+    const turnos = mes();
+    const individuais = validarEscala({ inicio: MES_INI, fim: MES_FIM, turnos, perfis: equipe(), config }).filter(
+      (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA'].includes(c.tipo),
+    );
+    expect(individuais).toEqual([]);
+  });
+
+  it('o domingo continua fixo (08–12 e 15–20) em todos os domingos do mês', () => {
+    const domingos = datasDoPeriodo(MES_INI, MES_FIM).filter((d) => diaDaSemana(d) === 0);
+    expect(domingos).toHaveLength(4);
+    for (const t of mes().filter((x) => domingos.includes(x.data) && x.tipo === 'TRABALHO')) {
+      expect([t.inicio, t.intervaloInicio, t.intervaloFim, t.fim]).toEqual(['08:00', '12:00', '15:00', '20:00']);
+    }
+  });
+
+  it('cada semana completa do mês tem as folgas do modelo (5x2 = 2, 6x1 = 1)', () => {
+    const turnos = mes();
+    for (const semana of ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28']) {
+      const fimSemana = somarDias(semana, 6);
+      if (fimSemana > MES_FIM) continue;
+      for (const p of equipe()) {
+        const folgas = turnos.filter((t) => t.usuarioId === p.usuarioId && t.data >= semana && t.data <= fimSemana && t.tipo === 'FOLGA').length;
+        expect(folgas).toBe(p.modelo === 'CINCO_DOIS' ? 2 : 1);
+      }
+    }
+  });
+});
+
+describe('dia de loja fechada', () => {
+  const base = configPadrao();
+  const FECHADO = '2026-12-09'; // quarta
+  const config: ConfigEscala = { ...base, diasFechados: [{ data: FECHADO, motivo: 'Inventário' }] };
+  const gerar = (cfg: ConfigEscala = config) => gerarEscala({ inicio: INICIO, fim: '2026-12-13', perfis: equipe(), modelos, config: cfg, fixos: [] });
+
+  it('ninguém trabalha no dia fechado: todos aparecem de folga, com a observação "Loja fechada"', () => {
+    const doDia = gerar().filter((t) => t.data === FECHADO);
+    expect(doDia).toHaveLength(9);
+    expect(doDia.every((t) => t.tipo === 'FOLGA' && t.observacao === 'Loja fechada neste dia.')).toBe(true);
+  });
+
+  it('nenhum setor exige gente no dia fechado, então não há conflito de cobertura nele', () => {
+    const turnos = gerar();
+    const conflitos = validarEscala({ inicio: INICIO, fim: '2026-12-13', turnos, perfis: equipe(), config });
+    expect(conflitos.filter((c) => c.data === FECHADO && ['SEM_COBERTURA', 'COBERTURA_INSUFICIENTE', 'EXCESSO_COBERTURA'].includes(c.tipo))).toEqual([]);
+    expect(minimoNaHora(config, FECHADO, 'BALCAO', 10)).toBe(0);
+    expect(calcularCobertura(turnos.filter((t) => t.data === FECHADO), config, FECHADO).porSetor.BALCAO.every((h) => h.status === 'FECHADO')).toBe(true);
+  });
+
+  it('a folga semanal de cada um continua valendo e cai num dia aberto (o dia fechado não conta como folga)', () => {
+    const turnos = gerar();
+    for (const p of equipe()) {
+      const folgasAbertas = turnos.filter((t) => t.usuarioId === p.usuarioId && t.tipo === 'FOLGA' && t.data !== FECHADO).length;
+      expect(folgasAbertas).toBe(p.modelo === 'CINCO_DOIS' ? 2 : 1);
+    }
+  });
+
+  it('sem o dia fechado, o mesmo dia volta a ter gente trabalhando', () => {
+    const aberto = gerar(base).filter((t) => t.data === FECHADO && t.tipo === 'TRABALHO');
+    expect(aberto.length).toBeGreaterThan(5);
+  });
+
+  it('domingo fechado: ninguém trabalha e a semana não reserva as 9h do domingo', () => {
+    const cfg: ConfigEscala = { ...base, diasFechados: [{ data: '2026-12-13', motivo: null }] };
+    const turnos = gerar(cfg);
+    expect(turnos.filter((t) => t.data === '2026-12-13' && t.tipo === 'TRABALHO')).toEqual([]);
+    for (const p of equipe().filter((x) => x.modelo === 'SEIS_UM')) {
+      const total = turnos.filter((t) => t.usuarioId === p.usuarioId).reduce((acc, t) => acc + minutosTrabalhados(t), 0);
+      expect(total).toBeGreaterThan(30 * 60);
+      expect(total).toBeLessThanOrEqual(44 * 60);
+    }
+  });
+});
+
+describe('feriado nacional: a loja abre com o horário de domingo', () => {
+  const config = configPadrao();
+  const FERIADO = '2026-12-25'; // sexta, Natal
+  const INI = '2026-12-21';
+  const FIM_SEMANA = '2026-12-27';
+  const gerar = (cfg: ConfigEscala = config) => gerarEscala({ inicio: INI, fim: FIM_SEMANA, perfis: equipe(), modelos, config: cfg, fixos: [] });
+
+  it('o feriado usa o funcionamento e os mínimos de domingo (08–12 e 15–20), não o de dia útil', () => {
+    expect(perfilDoDia(FERIADO)).toBe('domingo');
+    expect(perfilDoDia('2026-12-24')).toBe('semana');
+    expect(minimoNaHora(config, FERIADO, 'BALCAO', 7)).toBe(0); // 07h: aberto numa sexta comum, fechado no horário de domingo
+    expect(minimoNaHora(config, FERIADO, 'BALCAO', 9)).toBeGreaterThanOrEqual(2);
+    expect(minimoNaHora(config, FERIADO, 'BALCAO', 13)).toBe(0); // almoço da loja
+  });
+
+  it('quem trabalha no feriado faz o turno fixo de domingo: 08–12, almoço, 15–20', () => {
+    const turnos = gerar().filter((t) => t.data === FERIADO && t.tipo === 'TRABALHO');
+    expect(turnos.length).toBeGreaterThanOrEqual(4);
+    for (const t of turnos) expect([t.inicio, t.intervaloInicio, t.intervaloFim, t.fim]).toEqual(['08:00', '12:00', '15:00', '20:00']);
+  });
+
+  it('a diferença do feriado sai dos outros dias da semana: ninguém passa da carga', () => {
+    const turnos = gerar();
+    for (const p of equipe()) {
+      const total = turnos.filter((t) => t.usuarioId === p.usuarioId).reduce((acc, t) => acc + minutosTrabalhados(t), 0);
+      expect(total).toBeLessThanOrEqual(p.cargaSemanalMin + 30);
+    }
+  });
+
+  it('o feriado não gera conflito de cobertura nem de jornada', () => {
+    const turnos = gerar();
+    const conflitos = validarEscala({ inicio: INI, fim: FIM_SEMANA, turnos, perfis: equipe(), config }).filter((c) => c.data === FERIADO);
+    expect(conflitos.filter((c) => ['FORA_DO_FUNCIONAMENTO', 'DESCANSO_INSUFICIENTE', 'EXCESSO_HORAS_DIA', 'INTERVALO_INSUFICIENTE'].includes(c.tipo))).toEqual([]);
+  });
+
+  it('se a loja não abrir nesse feriado, marcar como fechada vale mais que o horário de domingo', () => {
+    const fechada: ConfigEscala = { ...config, diasFechados: [{ data: FERIADO, motivo: 'Feriado: Natal' }] };
+    expect(gerar(fechada).filter((t) => t.data === FERIADO && t.tipo === 'TRABALHO')).toEqual([]);
+    expect(minimoNaHora(fechada, FERIADO, 'BALCAO', 9)).toBe(0);
   });
 });

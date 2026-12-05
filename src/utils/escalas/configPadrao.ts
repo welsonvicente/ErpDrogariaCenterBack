@@ -56,7 +56,5 @@ export function configPadrao(): ConfigEscala {
 export const MODELOS_TURNO_PADRAO = [
   { nome: 'Manhã', inicio: '07:00', fim: '15:20', intervaloMin: 60, dias: [1, 2, 3, 4, 5, 6] },
   { nome: 'Tarde', inicio: '13:40', fim: '21:00', intervaloMin: 60, dias: [1, 2, 3, 4, 5, 6] },
-  { nome: 'Domingo manhã', inicio: '08:00', fim: '12:00', intervaloMin: 0, dias: [0] },
-  { nome: 'Domingo tarde', inicio: '15:00', fim: '20:00', intervaloMin: 15, dias: [0] },
-  { nome: 'Domingo integral', inicio: '08:00', fim: '20:00', intervaloMin: 180, dias: [0] },
+  { nome: 'Domingo integral', inicio: '08:00', fim: '20:00', intervaloMin: 180, dias: [0] }, // domingo fixo: 08–12 e 15–20, almoço de 3h
 ];

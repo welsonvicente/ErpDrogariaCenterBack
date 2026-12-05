@@ -2,6 +2,9 @@ import { Response } from 'express';
 import {
   ausenciaSchema,
   ausenciasQuerySchema,
+  capacidadeQuerySchema,
+  diaFechadoParamSchema,
+  diaFechadoSchema,
   removerFuncaoSchema,
   colaboradorEscalaSchema,
   compararQuerySchema,
@@ -17,6 +20,7 @@ import {
   publicarSchema,
   regerarEscalaSchema,
   relatorioQuerySchema,
+  renomearEscalaSchema,
   respostaColegaSchema,
   trocaSchema,
   turnoSchema,
@@ -130,6 +134,10 @@ export class EscalaGestaoController {
     res.status(201).json(await EscalaService.duplicar(org(req), idSchema.parse(req.params.id), duplicarSchema.parse(req.body), await autorDe(req)));
   }
 
+  static async renomear(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await EscalaService.renomear(org(req), idSchema.parse(req.params.id), renomearEscalaSchema.parse(req.body).nome, await autorDe(req)));
+  }
+
   static async excluir(req: AuthenticatedRequest, res: Response) {
     await EscalaService.excluir(org(req), idSchema.parse(req.params.id), await autorDe(req));
     res.status(204).send();
@@ -150,6 +158,21 @@ export class EscalaGestaoController {
 
   static async decidirTroca(req: AuthenticatedRequest, res: Response) {
     res.status(200).json(await EscalaTrocaService.decidir(org(req), idSchema.parse(req.params.id), decisaoTrocaSchema.parse(req.body), await autorDe(req)));
+  }
+
+  static async capacidade(req: AuthenticatedRequest, res: Response) {
+    const { inicio, fim, modelo } = capacidadeQuerySchema.parse(req.query);
+    res.status(200).json(await EscalaService.capacidade(org(req), inicio, fim, modelo));
+  }
+
+  static async fecharDia(req: AuthenticatedRequest, res: Response) {
+    const { data, motivo } = diaFechadoSchema.parse(req.body);
+    res.status(200).json(await EscalaReorganizacaoService.fecharDia(org(req), data, motivo ?? null, await autorDe(req)));
+  }
+
+  static async reabrirDia(req: AuthenticatedRequest, res: Response) {
+    const { data } = diaFechadoParamSchema.parse(req.params);
+    res.status(200).json(await EscalaReorganizacaoService.reabrirDia(org(req), data, await autorDe(req)));
   }
 
   static async relatorio(req: AuthenticatedRequest, res: Response) {

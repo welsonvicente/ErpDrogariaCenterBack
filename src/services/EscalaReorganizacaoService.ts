@@ -1,7 +1,7 @@
 import { In } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { AusenciaDTO, RemoverFuncaoDTO, TurnoDTO } from '../dtos/escala.dto';
-import { Escala, EscalaAusencia, EscalaTurno } from '../models/Escala';
+import { Escala, EscalaAusencia, EscalaHistorico, EscalaTurno } from '../models/Escala';
 import { Usuario } from '../models/Usuario';
 import { AppError } from '../utils/AppError';
 import { ROTULO_SETOR_CURTO } from '../utils/escalas/tipos';
@@ -23,6 +23,8 @@ export interface ResultadoReorganizacao {
   reorganizadas: Array<{ id: string; nome: string }>;
   /** Escalas já publicadas que a mudança atinge e que NÃO foram mexidas (o gerente decide). */
   publicadasAfetadas: Array<{ id: string; nome: string }>;
+  /** Escalas já publicadas em que só o dia de loja fechada foi ajustado (quem trabalhava passou para folga). */
+  publicadasAjustadas: Array<{ id: string; nome: string; pessoas: number }>;
 }
 
 /**
@@ -38,7 +40,7 @@ export class EscalaReorganizacaoService {
   }
 
   /** Refaz as escalas oficiais em aberto que cruzam o período; lista as publicadas em que a pessoa aparece. */
-  private static async reorganizar(organizacaoId: string, usuarioId: string, inicio: string, fim: string, motivo: string, autor: AutorEscala): Promise<ResultadoReorganizacao> {
+  private static async reorganizar(organizacaoId: string, usuarioId: string | null, inicio: string, fim: string, motivo: string, autor: AutorEscala): Promise<ResultadoReorganizacao> {
     const candidatas = await repoEscala()
       .createQueryBuilder('e')
       .where('e.organizacao_id = :organizacaoId AND e.simulacao = false', { organizacaoId })
@@ -46,10 +48,10 @@ export class EscalaReorganizacaoService {
       .andWhere('e.data_inicio <= :fim AND e.data_fim >= :inicio', { inicio, fim })
       .orderBy('e.data_inicio', 'ASC')
       .getMany();
-    const resultado: ResultadoReorganizacao = { reorganizadas: [], publicadasAfetadas: [] };
+    const resultado: ResultadoReorganizacao = { reorganizadas: [], publicadasAfetadas: [], publicadasAjustadas: [] };
     for (const e of candidatas) {
       if (e.status === 'PUBLICADA') {
-        const aparece = await repoTurno().count({ where: { escalaId: e.id, usuarioId } });
+        const aparece = await repoTurno().count({ where: { escalaId: e.id, ...(usuarioId ? { usuarioId } : {}) } });
         if (aparece > 0) resultado.publicadasAfetadas.push({ id: e.id, nome: e.nome });
         continue;
       }
@@ -57,6 +59,53 @@ export class EscalaReorganizacaoService {
       resultado.reorganizadas.push({ id: e.id, nome: e.nome });
     }
     return resultado;
+  }
+
+  /**
+   * A loja não abre neste dia. As escalas em aberto são refeitas sozinhas (ninguém é escalado nem exigido nesse dia e
+   * os outros dias se ajustam); nas já publicadas, quem trabalhava no dia passa para folga e é avisado.
+   */
+  static async fecharDia(organizacaoId: string, data: string, motivo: string | null, autor: AutorEscala): Promise<ResultadoReorganizacao> {
+    await EscalaCadastroService.fecharDia(organizacaoId, data, motivo, autor);
+    const texto = `Loja fechada em ${fmtData(data)}${motivo?.trim() ? ` (${motivo.trim()})` : ''}`;
+    const resultado = await this.reorganizar(organizacaoId, null, data, data, texto, autor);
+    const restantes: Array<{ id: string; nome: string }> = [];
+    for (const e of resultado.publicadasAfetadas) {
+      const trabalhavam = await repoTurno().find({ where: { escalaId: e.id, data, tipo: 'TRABALHO' } });
+      if (trabalhavam.length === 0) {
+        restantes.push(e);
+        continue;
+      }
+      const escala = await repoEscala().findOne({ where: { id: e.id, organizacaoId } });
+      for (const t of trabalhavam) {
+        await repoTurno().update(
+          { id: t.id },
+          { tipo: 'FOLGA', inicio: null, fim: null, intervaloInicio: null, intervaloFim: null, setor: null, funcao: null, cobrindoUsuarioId: null, reforco: false, modeloNome: null, origem: 'MANUAL', observacao: 'Loja fechada neste dia.' },
+        );
+        await AppDataSource.getRepository(EscalaHistorico).insert({
+          organizacaoId,
+          escalaId: e.id,
+          versao: escala?.versao ?? 1,
+          acao: 'turno.loja_fechada',
+          usuarioAlvoId: t.usuarioId,
+          data,
+          antes: { tipo: t.tipo, inicio: t.inicio, fim: t.fim, setor: t.setor },
+          depois: { tipo: 'FOLGA', observacao: 'Loja fechada neste dia.' },
+          motivo: texto,
+          autorNome: autor.nome,
+        });
+      }
+      await EscalaNotificacaoService.notificar(organizacaoId, trabalhavam.map((t) => t.usuarioId), 'turno_alterado', `A loja fecha em ${fmtData(data).slice(0, 5)}`, motivo?.trim() || 'Você está de folga nesse dia.');
+      resultado.publicadasAjustadas.push({ id: e.id, nome: e.nome, pessoas: trabalhavam.length });
+    }
+    resultado.publicadasAfetadas = restantes;
+    return resultado;
+  }
+
+  /** A loja volta a abrir neste dia: as escalas em aberto são refeitas; as publicadas só são listadas (o gerente decide). */
+  static async reabrirDia(organizacaoId: string, data: string, autor: AutorEscala): Promise<ResultadoReorganizacao> {
+    await EscalaCadastroService.reabrirDia(organizacaoId, data, autor);
+    return this.reorganizar(organizacaoId, null, data, data, `Loja reaberta em ${fmtData(data)}`, autor);
   }
 
   static async registrarAusencia(organizacaoId: string, dto: AusenciaDTO, autor: AutorEscala) {

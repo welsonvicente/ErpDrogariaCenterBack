@@ -156,6 +156,11 @@ export const listarQuerySchema = z.object({
   status: z.enum(['RASCUNHO', 'APROVADA', 'PUBLICADA', 'ARQUIVADA']).optional(),
 });
 
+/** Conferência de capacidade: período (até 62 dias) e, opcionalmente, o modelo que será forçado na geração. */
+export const capacidadeQuerySchema = z
+  .object({ inicio: data, fim: data, modelo: z.enum(['CINCO_DOIS', 'SEIS_UM', 'DOZE_TRINTA_SEIS']).optional() })
+  .refine((p) => p.fim >= p.inicio && diferencaDias(p.inicio, p.fim) < MAX_DIAS_ESCALA, { message: `Período inválido (no máximo ${MAX_DIAS_ESCALA} dias).` });
+
 export const periodoQuerySchema = z
   .object({ inicio: data, fim: data })
   .refine((p) => p.fim >= p.inicio && diferencaDias(p.inicio, p.fim) < 93, { message: 'Período inválido (no máximo 93 dias).' });
@@ -210,6 +215,13 @@ export const ausenciaSchema = z
   .refine((a) => a.dataFim >= a.dataInicio, { message: 'A data final não pode ser antes da inicial.', path: ['dataFim'] })
   .refine((a) => (new Date(`${a.dataFim}T00:00:00Z`).getTime() - new Date(`${a.dataInicio}T00:00:00Z`).getTime()) / 86400000 <= 365, { message: 'O período não pode passar de um ano.', path: ['dataFim'] });
 export type AusenciaDTO = z.infer<typeof ausenciaSchema>;
+
+export const renomearEscalaSchema = z.object({ nome: z.string().trim().min(2, 'Informe um nome com pelo menos 2 letras.').max(120) });
+
+/** Marca a loja como fechada num dia (feriado, obra, evento). */
+export const diaFechadoSchema = z.object({ data, motivo: z.string().trim().max(120).nullable().optional() });
+export type DiaFechadoDTO = z.infer<typeof diaFechadoSchema>;
+export const diaFechadoParamSchema = z.object({ data });
 
 export const ausenciasQuerySchema = z.object({ usuarioId: idSchema.optional() });
 

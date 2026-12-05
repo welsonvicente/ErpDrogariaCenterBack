@@ -178,11 +178,11 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
       const semanaCompleta = segunda >= inicio && somarDias(segunda, 6) <= fim;
       const rotulo = `semana de ${fmtData(segunda)}`;
       if (total > regras.jornadaMaximaSemanalMin) {
-        conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'ERRO', usuarioId, data: segunda, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo} (limite ${fmtMin(regras.jornadaMaximaSemanalMin)}).` });
+        conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'ERRO', usuarioId, data: segunda, minutos: total, referenciaMin: regras.jornadaMaximaSemanalMin, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo} (limite ${fmtMin(regras.jornadaMaximaSemanalMin)}).` });
       } else if (perfil && total > perfil.cargaSemanalMin + regras.toleranciaCargaMin) {
-        conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'AVISO', usuarioId, data: segunda, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo}, acima da carga contratual de ${fmtMin(perfil.cargaSemanalMin)}.` });
+        conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'AVISO', usuarioId, data: segunda, minutos: total, referenciaMin: perfil.cargaSemanalMin, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo}, acima da carga contratual de ${fmtMin(perfil.cargaSemanalMin)}.` });
       } else if (perfil && semanaCompleta && total < perfil.cargaSemanalMin - regras.toleranciaCargaMin) {
-        conflitos.push({ tipo: 'ABAIXO_CARGA', gravidade: 'INFO', usuarioId, data: segunda, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo}, abaixo da carga contratual de ${fmtMin(perfil.cargaSemanalMin)}.` });
+        conflitos.push({ tipo: 'ABAIXO_CARGA', gravidade: 'INFO', usuarioId, data: segunda, minutos: total, referenciaMin: perfil.cargaSemanalMin, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo}, abaixo da carga contratual de ${fmtMin(perfil.cargaSemanalMin)}.` });
       }
     }
   }
@@ -208,12 +208,12 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
     const cobertura = calcularCobertura(porData.get(data) ?? [], config, data);
     for (const setor of SETORES) {
       agruparHoras(cobertura.porSetor[setor], (h) => (h.status === 'FALTA' && h.presentes === 0 ? 'SEM' : h.status === 'FALTA' ? 'FALTA' : h.status === 'EXCESSO' && h.minimo > 0 ? 'EXCESSO' : null)).forEach(
-        ({ chave, de, ate, pior }) => {
+        ({ chave, de, ate, pior, minimoMax }) => {
           const faixa = `${fmtHora(de)}–${fmtHora(ate)}`;
           if (chave === 'SEM') {
-            conflitos.push({ tipo: 'SEM_COBERTURA', gravidade: 'ERRO', data, setor, deHora: de, ateHora: ate, mensagem: `${fmtData(data)}: ninguém em ${ROTULO_SETOR_CURTO[setor]} das ${faixa}.` });
+            conflitos.push({ tipo: 'SEM_COBERTURA', gravidade: 'ERRO', data, setor, deHora: de, ateHora: ate, falta: pior, exigido: minimoMax, mensagem: `${fmtData(data)}: ninguém em ${ROTULO_SETOR_CURTO[setor]} das ${faixa}.` });
           } else if (chave === 'FALTA') {
-            conflitos.push({ tipo: 'COBERTURA_INSUFICIENTE', gravidade: 'ERRO', data, setor, deHora: de, ateHora: ate, mensagem: `${fmtData(data)}: ${ROTULO_SETOR_CURTO[setor]} abaixo do mínimo das ${faixa} (falta ${pior}).` });
+            conflitos.push({ tipo: 'COBERTURA_INSUFICIENTE', gravidade: 'ERRO', data, setor, deHora: de, ateHora: ate, falta: pior, exigido: minimoMax, mensagem: `${fmtData(data)}: ${ROTULO_SETOR_CURTO[setor]} abaixo do mínimo das ${faixa} (falta ${pior}).` });
           } else {
             conflitos.push({ tipo: 'EXCESSO_COBERTURA', gravidade: 'INFO', data, setor, deHora: de, ateHora: ate, mensagem: `${fmtData(data)}: ${ROTULO_SETOR_CURTO[setor]} com gente sobrando das ${faixa}.` });
           }
@@ -236,6 +236,7 @@ interface GrupoHoras {
   de: number;
   ate: number;
   pior: number;
+  minimoMax: number;
 }
 
 function agruparHoras(horas: Array<{ hora: number; minimo: number; presentes: number }>, classifica: (h: any) => string | null): GrupoHoras[] {
@@ -246,8 +247,9 @@ function agruparHoras(horas: Array<{ hora: number; minimo: number; presentes: nu
     if (chave && atual && atual.chave === chave && atual.ate === h.hora) {
       atual.ate = h.hora + 1;
       atual.pior = Math.max(atual.pior, h.minimo - h.presentes);
+      atual.minimoMax = Math.max(atual.minimoMax, h.minimo);
     } else if (chave) {
-      atual = { chave, de: h.hora, ate: h.hora + 1, pior: h.minimo - h.presentes };
+      atual = { chave, de: h.hora, ate: h.hora + 1, pior: h.minimo - h.presentes, minimoMax: h.minimo };
       grupos.push(atual);
     } else {
       atual = null;
