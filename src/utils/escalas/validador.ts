@@ -1,4 +1,4 @@
-import { calcularCobertura, horaAberta, slotsDeTrabalho } from './cobertura';
+import { calcularCobertura, horaAberta, perfilDoDia, slotsDeTrabalho } from './cobertura';
 import { avisosDoModelo } from './modelos';
 import { datasDoPeriodo, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
 import { Conflito, ConfigEscala, PerfilColaborador, ROTULO_SETOR_CURTO, SETORES, Turno } from './tipos';
@@ -198,6 +198,24 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
       if (juntos.length > 0) {
         conflitos.push({ tipo: 'SUBSTITUTO_SEM_COBERTURA', gravidade: 'AVISO', usuarioId: imediato.usuarioId, data, setor: 'ENTREGAS', mensagem: `${imediato.nome} (substituto imediato de Entregas) está fora em ${fmtData(data)}, o mesmo dia de ${juntos.map((e) => e.nome).join(' e ')}. Pode ficar sem entregador.` });
       }
+    }
+  }
+
+  // almoço escalonado: ninguém deve estar no intervalo junto com outra pessoa (domingo e feriado têm intervalo fixo para todos)
+  for (const data of datasDoPeriodo(inicio, fim)) {
+    if (perfilDoDia(data) === 'domingo') continue;
+    const comPausa = turnos.filter((t) => t.data === data && t.tipo === 'TRABALHO' && t.intervaloInicio && t.intervaloFim);
+    const casos: string[] = [];
+    for (let i = 0; i < comPausa.length; i++) {
+      for (let j = i + 1; j < comPausa.length; j++) {
+        const de = Math.max(paraMinutos(comPausa[i].intervaloInicio!), paraMinutos(comPausa[j].intervaloInicio!));
+        const ate = Math.min(paraMinutos(comPausa[i].intervaloFim!), paraMinutos(comPausa[j].intervaloFim!));
+        if (ate > de) casos.push(`${nomeDe(comPausa[i].usuarioId)} e ${nomeDe(comPausa[j].usuarioId)} (${String(Math.floor(de / 60)).padStart(2, '0')}:${String(de % 60).padStart(2, '0')} às ${String(Math.floor(ate / 60)).padStart(2, '0')}:${String(ate % 60).padStart(2, '0')})`);
+      }
+    }
+    if (casos.length > 0) {
+      const lista = casos.slice(0, 3).join('; ') + (casos.length > 3 ? ` e mais ${casos.length - 3}` : '');
+      conflitos.push({ tipo: 'ALMOCO_SIMULTANEO', gravidade: 'AVISO', data, mensagem: `${fmtData(data)}: intervalos ao mesmo tempo: ${lista}.` });
     }
   }
 

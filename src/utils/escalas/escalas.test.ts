@@ -4,7 +4,7 @@ import { configPadrao, MODELOS_TURNO_PADRAO } from './configPadrao';
 import { domingoFixo, gerarEscala, turnoDeFolga } from './gerador';
 import { datasDoPeriodo, diaDaSemana, diferencaDias, segundaDaSemana, somarDias } from './tempo';
 import { ConfigEscala, ModeloTurno, PerfilColaborador, Setor, Turno } from './tipos';
-import { minutosTrabalhados, resumoDeConflitos, validarEscala } from './validador';
+import { minutosDeIntervalo, minutosTrabalhados, resumoDeConflitos, validarEscala } from './validador';
 
 const perfil = (id: string, setor: Setor, modelo: PerfilColaborador['modelo'], extra: Partial<PerfilColaborador> = {}): PerfilColaborador => ({
   usuarioId: id,
@@ -210,7 +210,7 @@ describe('gerador', () => {
   it('não gera nenhum conflito individual (descanso, jornada, intervalo, dias seguidos, setor)', () => {
     const turnos = gerar();
     const individuais = validarEscala({ inicio: INICIO, fim: FIM, turnos, perfis: equipe(), config }).filter(
-      (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA'].includes(c.tipo),
+      (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA', 'ALMOCO_SIMULTANEO'].includes(c.tipo),
     );
     expect(individuais).toEqual([]);
   });
@@ -399,7 +399,7 @@ describe('mês inteiro', () => {
   it('respeita descanso, jornada, intervalo e dias seguidos ao longo do mês, inclusive nas semanas partidas nas pontas', () => {
     const turnos = mes();
     const individuais = validarEscala({ inicio: MES_INI, fim: MES_FIM, turnos, perfis: equipe(), config }).filter(
-      (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA'].includes(c.tipo),
+      (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA', 'ALMOCO_SIMULTANEO'].includes(c.tipo),
     );
     expect(individuais).toEqual([]);
   });
@@ -509,5 +509,80 @@ describe('feriado nacional: a loja abre com o horário de domingo', () => {
     const fechada: ConfigEscala = { ...config, diasFechados: [{ data: FERIADO, motivo: 'Feriado: Natal' }] };
     expect(gerar(fechada).filter((t) => t.data === FERIADO && t.tipo === 'TRABALHO')).toEqual([]);
     expect(minimoNaHora(fechada, FERIADO, 'BALCAO', 9)).toBe(0);
+  });
+});
+
+describe('5x2 de 42h: 8h24 por dia, 1h de intervalo e almoço escalonado', () => {
+  const config = configPadrao();
+  const INI = '2026-08-03'; // segunda; agosto de 2026 não tem feriado nacional
+  const FIM = '2026-08-30';
+  const semanas = ['2026-08-03', '2026-08-10', '2026-08-17', '2026-08-24'];
+  const equipe = (): PerfilColaborador[] =>
+    comModeloForcado(
+      [
+        ...['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8'].map((id) => perfil(id, 'BALCAO', 'SEIS_UM', { setoresExtras: ['WHATSAPP'] })),
+        ...['E1', 'E2', 'E3'].map((id) => perfil(id, 'ENTREGAS', 'SEIS_UM')),
+      ],
+      'CINCO_DOIS',
+    );
+  const turnos = gerarEscala({ inicio: INI, fim: FIM, perfis: equipe(), modelos, config, fixos: [] });
+  const trabalhos = turnos.filter((t) => t.tipo === 'TRABALHO');
+  const domingo = (d: string) => diaDaSemana(d) === 0;
+
+  it('cada semana fecha nas 42h, e quem não trabalha no domingo faz 8h24 todo dia', () => {
+    for (const p of equipe()) {
+      for (const seg of semanas) {
+        const dias = datasDoPeriodo(seg, somarDias(seg, 6));
+        const doDia = (d: string) => turnos.find((t) => t.usuarioId === p.usuarioId && t.data === d)!;
+        expect(dias.reduce((acc, d) => acc + minutosTrabalhados(doDia(d)), 0)).toBe(42 * 60);
+        const trabalhados = dias.filter((d) => doDia(d).tipo === 'TRABALHO');
+        expect(trabalhados).toHaveLength(5);
+        if (!trabalhados.some(domingo)) trabalhados.forEach((d) => expect(minutosTrabalhados(doDia(d))).toBe(8 * 60 + 24));
+      }
+    }
+  });
+
+  it('na semana com domingo (fixo de 9h) a diferença sai dos outros quatro dias, sem passar de 8h24', () => {
+    const comDomingo = trabalhos.filter((t) => domingo(t.data));
+    expect(comDomingo.length).toBeGreaterThan(0);
+    for (const dom of comDomingo) {
+      expect(minutosTrabalhados(dom)).toBe(9 * 60);
+      const seg = segundaDaSemana(dom.data);
+      const outros = trabalhos.filter((t) => t.usuarioId === dom.usuarioId && segundaDaSemana(t.data) === seg && !domingo(t.data));
+      expect(outros).toHaveLength(4);
+      outros.forEach((t) => {
+        expect(minutosTrabalhados(t)).toBeLessThanOrEqual(8 * 60 + 24);
+        expect(minutosTrabalhados(t)).toBeGreaterThanOrEqual(8 * 60);
+      });
+    }
+  });
+
+  it('o intervalo é sempre de 1 hora nos dias comuns', () => {
+    for (const t of trabalhos.filter((x) => !domingo(x.data))) expect(minutosDeIntervalo(t)).toBe(60);
+  });
+
+  it('ninguém sai para o almoço na mesma hora que outro colaborador', () => {
+    const porDia = new Map<string, string[]>();
+    for (const t of trabalhos.filter((x) => !domingo(x.data))) porDia.set(t.data, [...(porDia.get(t.data) ?? []), t.intervaloInicio!]);
+    for (const [, inicios] of porDia) expect(new Set(inicios).size).toBe(inicios.length);
+  });
+
+  it('não gera conflito individual de jornada, descanso ou intervalo', () => {
+    const graves = validarEscala({ inicio: INI, fim: FIM, turnos, perfis: equipe(), config }).filter(
+      (c) => !['COBERTURA_INSUFICIENTE', 'SEM_COBERTURA', 'EXCESSO_COBERTURA', 'ABAIXO_CARGA', 'EDICAO_MANUAL', 'MODELO_TRABALHISTA', 'ALMOCO_SIMULTANEO'].includes(c.tipo),
+    );
+    expect(graves).toEqual([]);
+  });
+
+  it('o validador avisa quando dois colaboradores estão no intervalo ao mesmo tempo', () => {
+    const a = trabalho('B1', '2026-08-04', '07:00', '16:24', 'BALCAO', ['11:00', '12:00']);
+    const b = trabalho('B2', '2026-08-04', '08:00', '17:24', 'BALCAO', ['11:30', '12:30']);
+    const sozinho = trabalho('B3', '2026-08-04', '08:00', '17:24', 'BALCAO', ['13:00', '14:00']);
+    const perfis = [perfil('B1', 'BALCAO', 'CINCO_DOIS'), perfil('B2', 'BALCAO', 'CINCO_DOIS'), perfil('B3', 'BALCAO', 'CINCO_DOIS')];
+    const avisos = validarEscala({ inicio: '2026-08-04', fim: '2026-08-04', turnos: [a, b, sozinho], perfis, config }).filter((c) => c.tipo === 'ALMOCO_SIMULTANEO');
+    expect(avisos).toHaveLength(1);
+    expect(avisos[0].mensagem).toMatch(/B1 e B2 \(11:30 às 12:00\)/);
+    const separados = validarEscala({ inicio: '2026-08-04', fim: '2026-08-04', turnos: [a, sozinho], perfis, config }).filter((c) => c.tipo === 'ALMOCO_SIMULTANEO');
+    expect(separados).toEqual([]);
   });
 });

@@ -39,7 +39,11 @@ const CUSTO_SUBSTITUTO_IMEDIATO = 10;
 const CUSTO_DESVIO_POR_MEIA_HORA = 3;
 const BONUS_MODELO = 2;
 const CUSTO_REPETIR = 2;
-const PASSADAS_REFINO = 4;
+/** Por meia hora em que dois colaboradores estão no intervalo ao mesmo tempo: o almoço da equipe tem que ser escalonado. */
+const CUSTO_ALMOCO_JUNTO = 500;
+/** Soma extra quando dois intervalos começam exatamente na mesma hora. */
+const CUSTO_MESMO_INICIO = 500;
+const PASSADAS_REFINO = 6;
 /** Custo por meia hora acima da carga contratual da semana. */
 const CUSTO_HORA_EXTRA_POR_MEIA_HORA = 8;
 /** Entregas no pico vale mais que o balcão: falta de entregador é pedido parado na porta. */
@@ -73,9 +77,9 @@ function alvoLiquido(p: PerfilColaborador, regras: RegrasTrabalhistas): number {
   return Math.min(regras.jornadaMaximaDiariaMin, Math.round(p.cargaSemanalMin / Math.max(1, dias)));
 }
 
+/** Quem passa de 4h de trabalho tem a hora de descanso inteira (a CLT pede só 15 min até 6h, mas a loja dá 1h em todos os casos). */
 function intervaloExigido(liquido: number, p: PerfilColaborador, regras: RegrasTrabalhistas): number {
-  if (liquido > regras.jornadaParaIntervaloLongoMin) return Math.max(regras.intervaloLongoMin, p.intervaloMin ?? 0);
-  if (liquido > 4 * 60) return regras.intervaloCurtoMin;
+  if (liquido > 4 * 60) return Math.max(regras.intervaloLongoMin, p.intervaloMin ?? 0);
   return 0;
 }
 
@@ -95,15 +99,25 @@ interface Candidato extends Janela {
   assinatura: string;
 }
 
+/** Onde o intervalo pode cair (de meia em meia hora): quanto mais opções, mais fácil escalonar o almoço da equipe. */
 function posicoesDePausa(ini: number, fim: number, duracao: number): number[] {
   const lo = teto30(ini + 180);
   const hi = fim - 180 - duracao;
   if (hi < lo) return [arred30(ini + (fim - ini - duracao) / 2)];
   const todas: number[] = [];
-  for (let p = lo; p <= hi; p += 60) todas.push(p);
-  if (todas.length <= 5) return todas;
-  const passo = (todas.length - 1) / 4;
-  return [0, 1, 2, 3, 4].map((i) => todas[Math.round(i * passo)]);
+  for (let p = lo; p <= hi; p += MINUTOS_POR_SLOT) todas.push(p);
+  const MAX = 8;
+  if (todas.length <= MAX) return todas;
+  const passo = (todas.length - 1) / (MAX - 1);
+  return Array.from({ length: MAX }, (_, i) => todas[Math.round(i * passo)]);
+}
+
+/** Meias horas (0–47) que o intervalo ocupa. */
+function slotsDaPausa(pausaIni: number | null, pausaFim: number | null): number[] {
+  if (pausaIni === null || pausaFim === null) return [];
+  const slots: number[] = [];
+  for (let s = Math.floor(pausaIni / MINUTOS_POR_SLOT); s < Math.ceil(pausaFim / MINUTOS_POR_SLOT); s++) slots.push(s);
+  return slots;
 }
 
 /**
@@ -160,7 +174,12 @@ function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[]
 
   for (const m of modelos) {
     if (!m.ativo || (m.dias.length > 0 && !m.dias.includes(dow))) continue;
-    comPausas(paraMinutos(m.inicio), paraMinutos(m.fim), m.intervaloMin, m.nome);
+    const ini = paraMinutos(m.inicio);
+    const fim = paraMinutos(m.fim);
+    // o modelo só entra se render o dia que a pessoa precisa fazer (ex.: 5x2 de 42h = 8h24 por dia); um turno de
+    // 7h20 deixaria a semana abaixo da carga. Fora disso, as janelas abaixo são montadas na medida do alvo.
+    if (!p.horarioFixo && p.modelo !== 'DOZE_TRINTA_SEIS' && Math.abs(fim - ini - m.intervaloMin - alvo) > 15) continue;
+    comPausas(ini, fim, m.intervaloMin, m.nome);
   }
 
   if (faixas.length === 1) {
@@ -544,12 +563,40 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
     const candidatos = new Map<string, Candidato[]>(livres.map((p) => [p.usuarioId, candidatosDe(p)]));
     const escolha = new Map<string, Candidato>();
 
+    // domingo e feriado têm intervalo fixo para todos: aí não há como escalonar
+    const escalonaAlmoco = perfilDoDia(data) !== 'domingo';
+    const pausasDosOutros = (excluir: string): number[] => {
+      const ocupadas = new Array<number>(SLOTS_POR_DIA).fill(0);
+      if (!escalonaAlmoco) return ocupadas;
+      for (const t of turnosFixosDoDia) {
+        if (t.tipo !== 'TRABALHO' || !t.intervaloInicio || !t.intervaloFim) continue;
+        for (const sl of slotsDaPausa(paraMinutos(t.intervaloInicio), paraMinutos(t.intervaloFim))) ocupadas[sl]++;
+      }
+      for (const [id, c] of escolha) {
+        if (id === excluir) continue;
+        for (const sl of slotsDaPausa(c.pausaIni, c.pausaFim)) ocupadas[sl]++;
+      }
+      return ocupadas;
+    };
+
+    const iniciosDosOutros = (excluir: string): Set<number> => {
+      const inicios = new Set<number>();
+      if (!escalonaAlmoco) return inicios;
+      for (const t of turnosFixosDoDia) if (t.tipo === 'TRABALHO' && t.intervaloInicio) inicios.add(paraMinutos(t.intervaloInicio));
+      for (const [id, c] of escolha) if (id !== excluir && c.pausaIni !== null) inicios.add(c.pausaIni);
+      return inicios;
+    };
+
     const melhorPara = (p: PerfilColaborador): Candidato | null => {
       let melhor: Candidato | null = null;
       let melhorCusto = Infinity;
+      const ocupadas = pausasDosOutros(p.usuarioId);
+      const inicios = iniciosDosOutros(p.usuarioId);
       for (const c of candidatos.get(p.usuarioId) ?? []) {
         aplicar(presenca, c, 1);
-        const custo = custoCobertura(presenca, alvos) + c.custoPessoal + (usos.get(`${p.usuarioId}|${c.assinatura}`) ?? 0) * CUSTO_REPETIR;
+        const juntos = slotsDaPausa(c.pausaIni, c.pausaFim).reduce((acc, sl) => acc + ocupadas[sl], 0);
+        const mesmoInicio = c.pausaIni !== null && inicios.has(c.pausaIni) ? CUSTO_MESMO_INICIO : 0;
+        const custo = custoCobertura(presenca, alvos) + c.custoPessoal + juntos * CUSTO_ALMOCO_JUNTO + mesmoInicio + (usos.get(`${p.usuarioId}|${c.assinatura}`) ?? 0) * CUSTO_REPETIR;
         aplicar(presenca, c, -1);
         if (custo < melhorCusto) {
           melhorCusto = custo;
