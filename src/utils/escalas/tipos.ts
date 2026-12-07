@@ -120,6 +120,8 @@ export interface PerfilColaborador {
    * no mesmo dia que os entregadores (o gerador evita e a conferência avisa).
    */
   substitutoImediato?: boolean;
+  /** No domingo e no feriado pode fazer qualquer horário dentro do funcionamento (não segue o horário fixo desses dias). */
+  horarioLivreDomingo?: boolean;
   ativo: boolean;
 }
 

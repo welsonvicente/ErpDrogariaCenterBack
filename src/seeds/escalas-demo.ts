@@ -71,6 +71,7 @@ async function main() {
           podeSubstituirEntrega: substituto,
           substitutoAtivo: substituto,
           substitutoImediato: false,
+          horarioLivreDomingo: false,
           ativo: true,
           observacoes: 'Dado de teste (seed).',
           status: 'ATIVO',

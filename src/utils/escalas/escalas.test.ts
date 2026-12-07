@@ -1,8 +1,9 @@
 import { avisosDoModelo, comCargaDoCincoDois, comModeloForcado } from './modelos';
 import { calcularCobertura, minimoNaHora, perfilDoDia, slotsDeTrabalho } from './cobertura';
-import { configPadrao, MODELOS_TURNO_PADRAO } from './configPadrao';
+import { configPadrao, MODELOS_TURNO_PADRAO, minimosUniformes } from './configPadrao';
+import { feriadoDe } from './feriados';
 import { domingoFixo, gerarEscala, turnoDeFolga } from './gerador';
-import { datasDoPeriodo, diaDaSemana, diferencaDias, segundaDaSemana, somarDias } from './tempo';
+import { datasDoPeriodo, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
 import { ConfigEscala, ModeloTurno, PerfilColaborador, Setor, Turno } from './tipos';
 import { minutosDeIntervalo, minutosTrabalhados, resumoDeConflitos, validarEscala } from './validador';
 
@@ -167,6 +168,52 @@ describe('validador', () => {
 describe('gerador', () => {
   const config = configPadrao();
   const gerar = (perfis = equipe(), extra: Partial<Parameters<typeof gerarEscala>[0]> = {}) => gerarEscala({ inicio: INICIO, fim: FIM, perfis, modelos, config, fixos: [], ...extra });
+
+  it('5x2: o domingo fica só com quem o dia exige (o mínimo) e as folgas vão para os dias de semana mais cheios', () => {
+    // 8 pessoas (6 de balcão que cobrem WhatsApp e 2 entregadores), todas 5x2 de 42h; mínimo 1 por setor = 3 no domingo
+    const time = [...['B1', 'B2', 'B3', 'B4', 'B5', 'B6'].map((id) => perfil(id, 'BALCAO', 'CINCO_DOIS', { setoresExtras: ['WHATSAPP'], cargaSemanalMin: 42 * 60 })), perfil('E1', 'ENTREGAS', 'CINCO_DOIS', { cargaSemanalMin: 42 * 60 }), perfil('E2', 'ENTREGAS', 'CINCO_DOIS', { cargaSemanalMin: 42 * 60 })];
+    const umPorSetor = configPadrao();
+    umPorSetor.minimos = { semana: minimosUniformes(umPorSetor.funcionamento.semana, { BALCAO: 1, WHATSAPP: 1, ENTREGAS: 1 }), domingo: minimosUniformes(umPorSetor.funcionamento.domingo, { BALCAO: 1, WHATSAPP: 1, ENTREGAS: 1 }) };
+    const datas = datasDoPeriodo('2027-01-04', '2027-01-31');
+    const turnos = gerarEscala({ inicio: '2027-01-04', fim: '2027-01-31', perfis: time, modelos, config: umPorSetor, fixos: [] });
+    const trabalham = (d: string) => turnos.filter((t) => t.data === d && t.tipo === 'TRABALHO').length;
+    // antes desse ajuste quase toda a equipe (7 de 8) caía no domingo; o mínimo são 3
+    for (const d of datas.filter((x) => diaDaSemana(x) === 0 && !feriadoDe(x))) expect(trabalham(d)).toBeLessThanOrEqual(4);
+    for (const d of datas.filter((x) => diaDaSemana(x) >= 1 && diaDaSemana(x) <= 4 && !feriadoDe(x))) expect(trabalham(d)).toBeGreaterThanOrEqual(5);
+  });
+
+  it('não deixa ninguém com 3 ou mais dias de folga seguidos (nem emendando uma semana na outra)', () => {
+    const turnos = gerarEscala({ inicio: '2026-12-07', fim: '2027-01-03', perfis: equipe(), modelos, config, fixos: [] });
+    const datas = datasDoPeriodo('2026-12-07', '2027-01-03');
+    for (const p of equipe()) {
+      let seguidos = 0;
+      for (const d of datas) {
+        seguidos = turnos.some((t) => t.usuarioId === p.usuarioId && t.data === d && t.tipo === 'TRABALHO') ? 0 : seguidos + 1;
+        expect(seguidos).toBeLessThan(3);
+      }
+    }
+  });
+
+  it('quem tem horário livre no domingo/feriado não fica preso ao horário fixo desses dias; os demais seguem nele', () => {
+    const inicio = '2026-12-07';
+    const fim = '2027-01-03';
+    const diasEspeciais = datasDoPeriodo(inicio, fim).filter((d) => diaDaSemana(d) === 0 || feriadoDe(d));
+    const fixo = domingoFixo(config)!;
+    const noFixo = (t: Turno) => !!t.inicio && !!t.fim && paraMinutos(t.inicio) === fixo.inicio && paraMinutos(t.fim) === fixo.fim;
+    const especiais = (perfis: PerfilColaborador[]) => gerarEscala({ inicio, fim, perfis, modelos, config, fixos: [] }).filter((t) => diasEspeciais.includes(t.data) && t.tipo === 'TRABALHO');
+
+    // sem a opção, todo mundo faz o horário fixo
+    expect(especiais(equipe()).every(noFixo)).toBe(true);
+
+    // com a opção só em quem a tem: os outros continuam no horário fixo e quem a tem varia o horário
+    const livres = new Set(['E1', 'E2', 'B1', 'B2']);
+    const turnos = especiais(equipe().map((p) => (livres.has(p.usuarioId) ? { ...p, horarioLivreDomingo: true } : p)));
+    expect(turnos.filter((t) => !livres.has(t.usuarioId)).every(noFixo)).toBe(true);
+    const dosLivres = turnos.filter((t) => livres.has(t.usuarioId));
+    expect(dosLivres.length).toBeGreaterThan(0);
+    expect(dosLivres.some((t) => !noFixo(t))).toBe(true);
+    for (const t of dosLivres) expect(minutosTrabalhados(t)).toBeLessThanOrEqual(config.regras.jornadaMaximaDiariaMin);
+  });
 
   it('o substituto imediato de Entregas nunca está fora no mesmo dia que um entregador, em nenhuma semana', () => {
     const comImediato = equipe().map((p) => (p.usuarioId === 'JV' ? { ...p, substitutoImediato: true } : p));

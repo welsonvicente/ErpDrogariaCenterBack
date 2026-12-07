@@ -100,6 +100,10 @@ export class EscalaColaborador {
   @Column({ name: 'substituto_imediato', default: false })
   substitutoImediato!: boolean;
 
+  /** No domingo e no feriado a pessoa pode fazer qualquer horário (não segue o horário fixo desses dias). */
+  @Column({ name: 'horario_livre_domingo', default: false })
+  horarioLivreDomingo!: boolean;
+
   @Column({ default: true })
   ativo!: boolean;
 

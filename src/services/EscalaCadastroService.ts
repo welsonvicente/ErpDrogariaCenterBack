@@ -41,6 +41,7 @@ export function perfilParaUtil(c: EscalaColaborador, usuario: Pick<Usuario, 'nom
     podeSubstituirEntrega: c.podeSubstituirEntrega,
     substitutoAtivo: c.substitutoAtivo,
     substitutoImediato: c.substitutoImediato && c.podeSubstituirEntrega && c.substitutoAtivo,
+    horarioLivreDomingo: c.horarioLivreDomingo,
     // férias, afastamento e atestado tiram a pessoa do gerador e da conferência, como se estivesse inativa
     ativo: c.ativo && usuario.ativo && c.status === 'ATIVO',
   };
@@ -128,6 +129,7 @@ export class EscalaCadastroService {
               podeSubstituirEntrega: p.podeSubstituirEntrega,
               substitutoAtivo: p.substitutoAtivo,
               substitutoImediato: p.substitutoImediato,
+              horarioLivreDomingo: p.horarioLivreDomingo,
               ativo: p.ativo,
               observacoes: p.observacoes,
               status: p.status,

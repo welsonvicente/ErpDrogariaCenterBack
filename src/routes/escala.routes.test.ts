@@ -87,6 +87,19 @@ describe('/api/escalas', () => {
       expect(lista.some((c) => c.escala === null)).toBe(true); // o admin ainda não está na escala
     });
 
+    it('guarda "pode fazer qualquer horário no domingo ou feriado" no cadastro (padrão: desligado)', async () => {
+      const { org, token } = await contexto();
+      const func = await criarFuncionario(org.id);
+      const api = chamar(token);
+      const buscar = async () => ((await api.get('/colaboradores')).body as Array<{ usuarioId: string; escala: { horarioLivreDomingo: boolean } | null }>).find((c) => c.usuarioId === func.id)!.escala!.horarioLivreDomingo;
+      await api.put(`/colaboradores/${func.id}`, perfilBase);
+      expect(await buscar()).toBe(false);
+      expect((await api.put(`/colaboradores/${func.id}`, { ...perfilBase, horarioLivreDomingo: true })).status).toBe(204);
+      expect(await buscar()).toBe(true);
+      await api.put(`/colaboradores/${func.id}`, { ...perfilBase, horarioLivreDomingo: false });
+      expect(await buscar()).toBe(false);
+    });
+
     it('valida o perfil: substituto ativo exige poder substituir; personalizado exige dias', async () => {
       const { org, token } = await contexto();
       const func = await criarFuncionario(org.id);

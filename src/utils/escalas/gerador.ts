@@ -160,12 +160,14 @@ function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[]
   };
 
   // domingo e feriado: horário fixo para todos
-  if (perfilDoDia(data) === 'domingo') {
+  // (quem tem "horário livre no domingo/feriado" no cadastro escapa disso e usa qualquer horário dentro do funcionamento)
+  const livreNoDomingo = perfilDoDia(data) === 'domingo' && p.horarioLivreDomingo === true;
+  if (perfilDoDia(data) === 'domingo' && !livreNoDomingo) {
     const fixo = domingoFixo(config);
     if (fixo) return [{ inicio: fixo.inicio, fim: fixo.fim, pausaIni: fixo.pausaIni, pausaFim: fixo.pausaFim, modelo: nomeDoModelo(fixo.inicio, fixo.fim) }];
   }
 
-  if (p.horarioFixo && p.horarioHabitual) {
+  if (p.horarioFixo && p.horarioHabitual && !livreNoDomingo) {
     const ini = paraMinutos(p.horarioHabitual.inicio);
     const fim = paraMinutos(p.horarioHabitual.fim);
     comPausas(ini, fim, p.intervaloMin ?? intervaloExigido(fim - ini, p, regras), null);
@@ -194,10 +196,25 @@ function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[]
     }
   } else {
     // dia com horário partido (domingo): cada bloco sozinho, ou o dia todo com o intervalo na lacuna
-    for (const f of faixas) comPausas(f.ini, f.fim, intervaloExigido(f.fim - f.ini, p, regras), null);
+    // (quem tem horário livre faz o dia na medida da carga, não só um bloco: a carga diária é a mesma de qualquer dia)
+    if (!livreNoDomingo) for (const f of faixas) comPausas(f.ini, f.fim, intervaloExigido(f.fim - f.ini, p, regras), null);
     const lacunas = faixas.slice(1).reduce((acc, f, i) => acc + (f.ini - faixas[i].fim), 0);
     const liquidoDia = fechamento - abertura - lacunas;
     if (liquidoDia <= regras.jornadaMaximaDiariaMin && lacunas > 0) comPausas(abertura, fechamento, lacunas, null);
+    if (livreNoDomingo) {
+      // horário livre: começa e termina em qualquer ponto do funcionamento, com o líquido do dia, e usa a lacuna entre as faixas como intervalo
+      for (let ini = abertura; ini < fechamento; ini += MINUTOS_POR_SLOT) {
+        if (!faixas.some((f) => ini >= f.ini && ini < f.fim)) continue;
+        for (let fimJ = ini + MINUTOS_POR_SLOT; fimJ <= fechamento; fimJ += MINUTOS_POR_SLOT) {
+          if (!faixas.some((f) => fimJ > f.ini && fimJ <= f.fim)) continue;
+          const lacunasNoMeio = faixas.slice(1).map((f, i) => ({ de: faixas[i].fim, ate: f.ini })).filter((l) => l.de >= ini && l.ate <= fimJ);
+          if (lacunasNoMeio.length > 1) continue;
+          const pausa = lacunasNoMeio[0] ? lacunasNoMeio[0].ate - lacunasNoMeio[0].de : intervaloExigido(fimJ - ini, p, regras);
+          const liquido = fimJ - ini - pausa;
+          if (Math.abs(liquido - alvo) <= 15 && liquido <= regras.jornadaMaximaDiariaMin) comPausas(ini, fimJ, pausa, null);
+        }
+      }
+    }
   }
   return janelas;
 }
@@ -227,6 +244,16 @@ function horasNecessarias(config: ConfigEscala, data: string, setor: Setor): num
 }
 
 const HORAS_POR_PESSOA_NO_DIA = 8;
+
+/**
+ * Quantas horas de loja uma pessoa cobre no dia. Domingo (e feriado) tem horário fixo e uma pessoa só cobre o
+ * dia aberto inteiro (08–12 e 15–20 = 9h líquidas); contar 8h aqui fazia o planejador exigir 2 pessoas por setor
+ * no domingo e deixar quase todo mundo escalado nele.
+ */
+function horasPorPessoaNoDia(config: ConfigEscala, data: string): number {
+  const dom = perfilDoDia(data) === 'domingo' ? domingoFixo(config) : null;
+  return dom ? Math.max(HORAS_POR_PESSOA_NO_DIA, dom.liquido / 60) : HORAS_POR_PESSOA_NO_DIA;
+}
 
 function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anteriores: Turno[]): Map<string, Set<string>> {
   const { datas, config, perfis } = ctx;
@@ -272,15 +299,27 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
   const custoDoDia = (data: string, usuarioId: string): number => {
     const dow = diaDaSemana(data);
     const jaFolgam = folga.get(data)?.size ?? 0;
-    let custo = 10 * jaFolgam * (perfilDoDia(data) === 'domingo' ? 2 : dow === 6 ? 1.4 : 1);
+    // espalha as folgas; o domingo não leva peso extra: a falta de gente é cobrada abaixo, pelo que o dia realmente exige
+    let custo = 10 * jaFolgam * (dow === 6 ? 1.4 : 1);
+    const horasPorPessoa = horasPorPessoaNoDia(config, data);
+    let horasDoDia = 0;
     for (const setor of SETORES) {
       const necessario = pico(config, data, setor);
       if (necessario === 0) continue;
       const disponiveis = capazes(setor).filter((p) => p.usuarioId !== usuarioId && !folga.get(data)?.has(p.usuarioId)).length;
       if (disponiveis < necessario) custo += PESO_FALTA * (necessario - disponiveis);
       // além de ter alguém, tem que ter gente para as horas do dia (um entregador sozinho não cobre 14h)
-      const pessoasParaAsHoras = Math.ceil(horasNecessarias(config, data, setor) / HORAS_POR_PESSOA_NO_DIA);
+      horasDoDia += horasNecessarias(config, data, setor);
+      const pessoasParaAsHoras = Math.ceil(horasNecessarias(config, data, setor) / horasPorPessoa);
       if (disponiveis < pessoasParaAsHoras) custo += 40 * (pessoasParaAsHoras - disponiveis);
+    }
+    // cabeça total do dia: uma pessoa só está em um setor por vez, então os setores somam
+    const pessoasNoTotal = Math.ceil(horasDoDia / horasPorPessoa);
+    if (pessoasNoTotal > 0) {
+      const presentes = perfis.filter((p) => p.usuarioId !== usuarioId && !folga.get(data)?.has(p.usuarioId)).length;
+      if (presentes < pessoasNoTotal) custo += 40 * (pessoasNoTotal - presentes);
+      // domingo só precisa do mínimo (o dia aberto é curto e o horário é fixo): enquanto sobrar gente além dele, a folga cabe aqui
+      else if (perfilDoDia(data) === 'domingo') custo -= 14 + 10 * jaFolgam;
     }
     if (dow === 0) custo += 6 * (domingosFolgados.get(usuarioId) ?? 0);
     // o substituto imediato nunca folga no dia em que um entregador está fora (e vice-versa): a loja não pode ficar sem entregador
@@ -330,9 +369,18 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
         for (const combo of combos) {
           let custo = combo.reduce((acc, d) => acc + custoDoDia(d, p.usuarioId), 0);
           if (combo.length === 2 && diferencaDias(combo[0], combo[1]) === 1) custo -= 8;
+          const todas = [...anterior, ...combo].sort();
+          // folga de um dia emendada na folga da semana anterior (ex.: domingo + segunda + terça) vira 3 dias parados: evita
+          let seguidas = 1;
+          for (let i = 1; i < todas.length; i++) {
+            seguidas = diferencaDias(todas[i - 1], todas[i]) === 1 ? seguidas + 1 : 1;
+            if (seguidas >= 3) {
+              custo += 30;
+              break;
+            }
+          }
           if (!melhorSemRegra || custo < melhorSemRegra.custo) melhorSemRegra = { custo, dias: combo };
           // sequência de trabalho entre a folga anterior e a primeira do combo
-          const todas = [...anterior, ...combo].sort();
           let ok = true;
           for (let i = 1; i < todas.length; i++) if (diferencaDias(todas[i - 1], todas[i]) - 1 > maxSeguidos) ok = false;
           if (ok && (!melhor || custo < melhor.custo)) melhor = { custo, dias: combo };
@@ -449,7 +497,7 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
    */
   const fixosPorVir = (p: PerfilColaborador, data: string): { reservado: number; contado: number } | null => {
     const dom = domingoFixo(config);
-    if (!dom || perfilDoDia(data) === 'domingo') return null;
+    if (!dom || perfilDoDia(data) === 'domingo' || p.horarioLivreDomingo) return null;
     const segunda = segundaDaSemana(data);
     let reservado = 0;
     let contado = 0;
