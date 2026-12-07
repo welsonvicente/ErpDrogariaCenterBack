@@ -43,6 +43,22 @@ export const env = {
    */
   biometriaChave: process.env.BIOMETRIA_CHAVE || null,
 
+  /** Chave que cifra o certificado digital A1 do Monitor Fiscal. Sem ela, deriva do JWT_SECRET. Em produção, defina uma própria e guarde-a. */
+  fiscalChave: process.env.FISCAL_CHAVE || null,
+
+  /** Endereço público do sistema (para links nos e-mails do Monitor Fiscal). */
+  appUrl: (process.env.APP_URL || 'https://erp.drogariacenter.com.br').replace(/\/+$/, ''),
+
+  /** SMTP do e-mail da empresa, usado pelo Monitor Fiscal. Sem SMTP_HOST os envios ficam na fila (e avisam na tela). */
+  smtp: {
+    host: process.env.SMTP_HOST || null,
+    port: Number(process.env.SMTP_PORT ?? 587),
+    secure: (process.env.SMTP_SECURE ?? 'false') === 'true',
+    user: process.env.SMTP_USER || null,
+    pass: process.env.SMTP_PASS || null,
+    from: process.env.SMTP_FROM || process.env.SMTP_USER || null,
+  },
+
   /**
    * Opcional — só é preciso pra "buscar imagem automaticamente" na
    * ferramenta de Cartazes. Sem essa chave, a busca automática simplesmente

@@ -1,0 +1,37 @@
+import { Router } from 'express';
+import { FiscalController } from '../controllers/FiscalController';
+import { authenticate, requireAdmin, requireGerente } from '../middlewares/authMiddleware';
+import { asyncHandler } from '../utils/asyncHandler';
+
+const router = Router();
+
+// Notas fiscais de fornecedores são dado financeiro da gestão: ADMIN/GERENTE. Certificado e configuração: só ADMIN.
+router.use(authenticate, requireGerente);
+
+router.get('/painel', asyncHandler(FiscalController.painel));
+router.get('/diagnostico', asyncHandler(FiscalController.diagnostico));
+
+router.get('/configuracao', asyncHandler(FiscalController.obterConfiguracao));
+router.put('/configuracao', requireAdmin, asyncHandler(FiscalController.salvarConfiguracao));
+
+router.get('/certificado', asyncHandler(FiscalController.statusCertificado));
+router.put('/certificado', requireAdmin, asyncHandler(FiscalController.enviarCertificado));
+router.delete('/certificado', requireAdmin, asyncHandler(FiscalController.removerCertificado));
+
+router.post('/consultas/executar', asyncHandler(FiscalController.consultarAgora));
+router.get('/consultas', asyncHandler(FiscalController.consultas));
+
+router.get('/notas', asyncHandler(FiscalController.listarNotas));
+router.post('/notas/marcar-lidas', asyncHandler(FiscalController.marcarTodasLidas));
+router.get('/notas/:id', asyncHandler(FiscalController.obterNota));
+router.patch('/notas/:id', asyncHandler(FiscalController.atualizarNota));
+router.get('/notas/:id/xml', asyncHandler(FiscalController.baixarXml));
+router.get('/notas/:id/danfe', asyncHandler(FiscalController.baixarDanfe));
+router.post('/notas/:id/reenviar-email', asyncHandler(FiscalController.reenviarEmailDaNota));
+
+router.get('/fornecedores', asyncHandler(FiscalController.fornecedores));
+
+router.get('/emails', asyncHandler(FiscalController.emails));
+router.post('/emails/reenviar-falhos', asyncHandler(FiscalController.reenviarFalhos));
+
+export default router;

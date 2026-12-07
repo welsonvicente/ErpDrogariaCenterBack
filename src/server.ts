@@ -3,6 +3,7 @@ import { createApp } from './app';
 import { AppDataSource } from './config/data-source';
 import { env } from './config/env';
 import { logger } from './config/logger';
+import { iniciarJobFiscal } from './jobs/fiscalJob';
 import { iniciarJobLimpezaArquivosCartaz } from './jobs/limpezaArquivosCartazJob';
 
 /**
@@ -22,6 +23,7 @@ async function bootstrap() {
   }
 
   iniciarJobLimpezaArquivosCartaz();
+  iniciarJobFiscal();
 
   const app = createApp();
 

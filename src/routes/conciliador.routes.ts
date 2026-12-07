@@ -12,6 +12,13 @@ router.use(authenticate, requireGerente);
 // Vendas direto do Trier (API de integração), sem importar o relatório. Usa a conexão configurada em Estoque parado.
 router.get('/trier/vendas', asyncHandler(ConciliadorController.vendasTrier));
 
+// PaggPix: credenciais cifradas no banco (nunca devolvidas) e recebimentos PIX direto da API, sem importar o relatório.
+router.get('/paggpix', asyncHandler(ConciliadorController.obterPaggpix));
+router.put('/paggpix', asyncHandler(ConciliadorController.salvarPaggpix));
+router.delete('/paggpix', asyncHandler(ConciliadorController.removerPaggpix));
+router.post('/paggpix/testar', asyncHandler(ConciliadorController.testarPaggpix));
+router.get('/paggpix/recebimentos', asyncHandler(ConciliadorController.recebimentosPaggpix));
+
 router.get('/sessao', asyncHandler(ConciliadorController.obterSessao));
 router.get('/sessao/marca', asyncHandler(ConciliadorController.marcaDaSessao));
 router.put('/sessao', asyncHandler(ConciliadorController.salvarSessao));

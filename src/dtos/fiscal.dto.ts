@@ -1,0 +1,64 @@
+import { z } from 'zod';
+
+/** CNPJ com dígitos verificadores corretos (aceita com ou sem máscara). */
+export function cnpjValido(valor: string): boolean {
+  const d = valor.replace(/\D/g, '');
+  if (d.length !== 14 || /^(\d)\1+$/.test(d)) return false;
+  const digito = (base: string) => {
+    let soma = 0;
+    let peso = base.length - 7;
+    for (const c of base) {
+      soma += Number(c) * peso--;
+      if (peso < 2) peso = 9;
+    }
+    const resto = soma % 11;
+    return resto < 2 ? 0 : 11 - resto;
+  };
+  return digito(d.slice(0, 12)) === Number(d[12]) && digito(d.slice(0, 13)) === Number(d[13]);
+}
+
+export const salvarConfiguracaoFiscalSchema = z.object({
+  cnpj: z
+    .string()
+    .trim()
+    .refine(cnpjValido, 'CNPJ inválido.')
+    .transform((v) => v.replace(/\D/g, '')),
+  ufAutor: z.number().int().min(11, 'UF inválida.').max(53, 'UF inválida.'),
+  ambiente: z.union([z.literal(1), z.literal(2)]),
+  consultaAtiva: z.boolean(),
+  intervaloMinutos: z.number().int().min(60, 'A SEFAZ exige esperar pelo menos 60 minutos quando não há documentos novos.').max(1440, 'Use no máximo 1440 minutos (24 h).'),
+  emailsDestino: z.array(z.string().trim().toLowerCase().email('E-mail inválido.')).max(10, 'Use no máximo 10 destinatários.'),
+  enviarEmail: z.boolean(),
+  avisarResumo: z.boolean(),
+  anexarDanfe: z.boolean(),
+  limiteAnexosMb: z.number().int().min(1).max(25),
+});
+export type SalvarConfiguracaoFiscalDTO = z.infer<typeof salvarConfiguracaoFiscalSchema>;
+
+/** O arquivo vai em base64 dentro do JSON (um .pfx tem poucos KB). */
+export const enviarCertificadoSchema = z.object({
+  arquivoBase64: z.string().min(100, 'Envie o arquivo do certificado.').max(400_000, 'Arquivo grande demais para um certificado A1.'),
+  senha: z.string().min(1, 'Informe a senha do certificado.').max(200),
+});
+export type EnviarCertificadoDTO = z.infer<typeof enviarCertificadoSchema>;
+
+const textoOpcional = z.string().trim().max(120).optional();
+export const listarNotasFiscaisSchema = z.object({
+  busca: textoOpcional,
+  situacao: z.enum(['AUTORIZADA', 'CANCELADA', 'DENEGADA']).optional(),
+  tipoDocumento: z.enum(['RESUMO', 'COMPLETA']).optional(),
+  manifestacao: z.enum(['SEM_MANIFESTACAO', 'CIENCIA', 'CONFIRMACAO', 'DESCONHECIMENTO', 'NAO_REALIZADA']).optional(),
+  emitente: z.string().trim().max(20).optional(),
+  de: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  lida: z.enum(['true', 'false']).optional(),
+  pagina: z.coerce.number().int().min(1).default(1),
+  porPagina: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type ListarNotasFiscaisDTO = z.infer<typeof listarNotasFiscaisSchema>;
+
+export const atualizarNotaFiscalSchema = z.object({
+  lida: z.boolean().optional(),
+  observacao: z.string().trim().max(1000).nullable().optional(),
+});
+export type AtualizarNotaFiscalDTO = z.infer<typeof atualizarNotaFiscalSchema>;

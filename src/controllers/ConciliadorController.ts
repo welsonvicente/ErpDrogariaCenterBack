@@ -5,6 +5,7 @@ import { AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { ConciliadorService } from '../services/ConciliadorService';
 import { ConciliadorTrierService } from '../services/ConciliadorTrierService';
 import { EstoqueService } from '../services/EstoqueService';
+import { PaggpixService } from '../services/PaggpixService';
 import { AppError } from '../utils/AppError';
 
 const chaveSchema = z.enum(CHAVES_CONCILIADOR, { errorMap: () => ({ message: 'Fonte inválida (trier, pagpix, cielo ou fechamento).' }) });
@@ -37,7 +38,36 @@ const periodoTrierSchema = z.object({
   ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data final (aaaa-mm-dd).'),
 });
 
+const credenciaisPaggpixSchema = z.object({
+  clientId: z.string().trim().max(500).optional(),
+  clientSecret: z.string().trim().max(500).optional(),
+});
+
 export class ConciliadorController {
+  /** Credenciais do PaggPix: só dizem SE estão configuradas (e o final do Client ID); o segredo nunca volta. */
+  static async obterPaggpix(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await PaggpixService.obterConexao(req.usuario!.organizacaoId));
+  }
+
+  static async salvarPaggpix(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await PaggpixService.salvarConexao(req.usuario!.organizacaoId, credenciaisPaggpixSchema.parse(req.body)));
+  }
+
+  static async removerPaggpix(req: AuthenticatedRequest, res: Response) {
+    await PaggpixService.removerConexao(req.usuario!.organizacaoId);
+    res.status(204).send();
+  }
+
+  static async testarPaggpix(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await PaggpixService.testarConexao(req.usuario!.organizacaoId, credenciaisPaggpixSchema.parse(req.body ?? {})));
+  }
+
+  /** Recebimentos PIX pagos no PaggPix (API) dos dias `de`..`ate`, no formato do conciliador — no lugar de importar o relatório. */
+  static async recebimentosPaggpix(req: AuthenticatedRequest, res: Response) {
+    const { de, ate } = periodoTrierSchema.parse(req.query);
+    res.status(200).json(await PaggpixService.recebimentos(req.usuario!.organizacaoId, de, ate));
+  }
+
   /** Vendas do Trier (API) com PIX/cartão de cada uma, no formato do conciliador — no lugar de importar o relatório. */
   static async vendasTrier(req: AuthenticatedRequest, res: Response) {
     const { de, ate } = periodoTrierSchema.parse(req.query);
