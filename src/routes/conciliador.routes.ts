@@ -9,6 +9,9 @@ const router = Router();
 // Vendas, recebimentos e fechamento de caixa são dado financeiro da gestão: só ADMIN/GERENTE.
 router.use(authenticate, requireGerente);
 
+// Vendas direto do Trier (API de integração), sem importar o relatório. Usa a conexão configurada em Estoque parado.
+router.get('/trier/vendas', asyncHandler(ConciliadorController.vendasTrier));
+
 router.get('/sessao', asyncHandler(ConciliadorController.obterSessao));
 router.get('/sessao/marca', asyncHandler(ConciliadorController.marcaDaSessao));
 router.put('/sessao', asyncHandler(ConciliadorController.salvarSessao));

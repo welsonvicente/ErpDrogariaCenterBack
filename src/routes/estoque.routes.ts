@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { EstoqueController } from '../controllers/EstoqueController';
+import { EstoqueTrierController } from '../controllers/EstoqueTrierController';
 import { authenticate, requireGerente } from '../middlewares/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
@@ -10,6 +11,13 @@ const router = Router();
 router.use(authenticate, requireGerente);
 
 router.get('/', asyncHandler(EstoqueController.painel));
+
+// Conexão com a API do Trier: o token é cifrado no banco e nunca devolvido. "sincronizar" roda em segundo plano (202).
+router.get('/trier', asyncHandler(EstoqueTrierController.obter));
+router.put('/trier', asyncHandler(EstoqueTrierController.salvar));
+router.delete('/trier', asyncHandler(EstoqueTrierController.remover));
+router.post('/trier/testar', asyncHandler(EstoqueTrierController.testar));
+router.post('/trier/sincronizar', asyncHandler(EstoqueTrierController.sincronizar));
 router.post('/importacoes', asyncHandler(EstoqueController.importar));
 router.post('/importacoes/:id/restaurar', asyncHandler(EstoqueController.restaurar));
 router.get('/importacoes/:id/arquivo', asyncHandler(EstoqueController.baixarArquivo));

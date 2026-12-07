@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CHAVES_CONCILIADOR } from '../models/Conciliador';
 import { AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { ConciliadorService } from '../services/ConciliadorService';
+import { ConciliadorTrierService } from '../services/ConciliadorTrierService';
 import { EstoqueService } from '../services/EstoqueService';
 import { AppError } from '../utils/AppError';
 
@@ -31,7 +32,18 @@ function nomeDoCabecalho(req: Request): string {
   }
 }
 
+const periodoTrierSchema = z.object({
+  de: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data inicial (aaaa-mm-dd).'),
+  ate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data final (aaaa-mm-dd).'),
+});
+
 export class ConciliadorController {
+  /** Vendas do Trier (API) com PIX/cartão de cada uma, no formato do conciliador — no lugar de importar o relatório. */
+  static async vendasTrier(req: AuthenticatedRequest, res: Response) {
+    const { de, ate } = periodoTrierSchema.parse(req.query);
+    res.status(200).json(await ConciliadorTrierService.vendas(req.usuario!.organizacaoId, de, ate));
+  }
+
   static async obterSessao(req: AuthenticatedRequest, res: Response) {
     res.status(200).json({ sessao: await ConciliadorService.obterSessao(req.usuario!.organizacaoId) });
   }
