@@ -336,7 +336,9 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
       if (p.modelo === 'DOZE_TRINTA_SEIS') continue;
       const quota = Math.round((folgasPorSemana(p) * diasDaSemana.length) / 7);
       const jaFolga = diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).length;
-      let faltam = quota - jaFolga;
+      // loja fechada num dia que já era folga cadastrada da pessoa: é uma das folgas da semana (não gera uma terceira). Fechar num dia comum de trabalho não conta como folga.
+      const folgaNoFechado = diasDaSemana.filter((d) => diaFechado(config, d) && p.diasFolga.includes(diaDaSemana(d)) && !folga.get(d)?.has(p.usuarioId) && !fixosPorDia.has(chaveDia(p.usuarioId, d))).length;
+      let faltam = quota - jaFolga - folgaNoFechado;
       // dia de loja fechada já é dia sem trabalho para todos: a folga da semana continua valendo e vai para um dia aberto
       const livres = diasDaSemana.filter((d) => !fixosPorDia.has(chaveDia(p.usuarioId, d)) && !folga.get(d)?.has(p.usuarioId) && !diaFechado(config, d));
       if (faltam <= 0 || livres.length === 0) {

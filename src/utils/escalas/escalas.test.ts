@@ -500,6 +500,19 @@ describe('dia de loja fechada', () => {
     }
   });
 
+  it('loja fechada num dia que já era folga cadastrada da pessoa conta como uma das duas folgas (não vira uma terceira)', () => {
+    const comFolgaFixa = equipe().map((p) => (p.modelo === 'CINCO_DOIS' ? { ...p, diasFolga: [3] } : p)); // quarta = o dia fechado
+    const turnos = gerarEscala({ inicio: INICIO, fim: '2026-12-13', perfis: comFolgaFixa, modelos, config, fixos: [] });
+    for (const p of comFolgaFixa.filter((x) => x.modelo === 'CINCO_DOIS')) {
+      const folgasAbertas = turnos.filter((t) => t.usuarioId === p.usuarioId && t.tipo === 'FOLGA' && t.data !== FECHADO).length;
+      expect(folgasAbertas).toBe(1);
+    }
+    // quem não tinha folga nesse dia continua com as 2 folgas em dias abertos
+    for (const p of comFolgaFixa.filter((x) => x.modelo === 'SEIS_UM')) {
+      expect(turnos.filter((t) => t.usuarioId === p.usuarioId && t.tipo === 'FOLGA' && t.data !== FECHADO).length).toBe(1);
+    }
+  });
+
   it('sem o dia fechado, o mesmo dia volta a ter gente trabalhando', () => {
     const aberto = gerar(base).filter((t) => t.data === FECHADO && t.tipo === 'TRABALHO');
     expect(aberto.length).toBeGreaterThan(5);
