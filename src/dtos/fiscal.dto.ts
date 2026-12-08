@@ -32,6 +32,8 @@ export const salvarConfiguracaoFiscalSchema = z.object({
   avisarResumo: z.boolean(),
   anexarDanfe: z.boolean(),
   limiteAnexosMb: z.number().int().min(1).max(25),
+  /** Ciência da operação automática das notas em resumo (só a ciência; nunca as demais manifestações). */
+  cienciaAutomatica: z.boolean().optional(),
 });
 export type SalvarConfiguracaoFiscalDTO = z.infer<typeof salvarConfiguracaoFiscalSchema>;
 
@@ -62,3 +64,16 @@ export const atualizarNotaFiscalSchema = z.object({
   observacao: z.string().trim().max(1000).nullable().optional(),
 });
 export type AtualizarNotaFiscalDTO = z.infer<typeof atualizarNotaFiscalSchema>;
+
+export const manifestarNotaSchema = z
+  .object({
+    tipo: z.enum(['CIENCIA', 'CONFIRMACAO', 'DESCONHECIMENTO', 'NAO_REALIZADA']),
+    justificativa: z.string().trim().max(600).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.tipo === 'NAO_REALIZADA') {
+      const n = (v.justificativa ?? '').replace(/s+/g, ' ').trim().length;
+      if (n < 15 || n > 255) ctx.addIssue({ code: 'custom', path: ['justificativa'], message: 'Explique o motivo da operação não realizada (de 15 a 255 caracteres).' });
+    }
+  });
+export type ManifestarNotaDTO = z.infer<typeof manifestarNotaSchema>;

@@ -1,9 +1,10 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/authMiddleware';
-import { atualizarNotaFiscalSchema, enviarCertificadoSchema, listarNotasFiscaisSchema, salvarConfiguracaoFiscalSchema } from '../dtos/fiscal.dto';
+import { atualizarNotaFiscalSchema, enviarCertificadoSchema, listarNotasFiscaisSchema, manifestarNotaSchema, salvarConfiguracaoFiscalSchema } from '../dtos/fiscal.dto';
 import { autorDe, FiscalConfigService } from '../services/FiscalConfigService';
 import { FiscalDistribuicaoService } from '../services/FiscalDistribuicaoService';
 import { FiscalEmailService } from '../services/FiscalEmailService';
+import { FiscalManifestacaoService } from '../services/FiscalManifestacaoService';
 import { FiscalNotaService } from '../services/FiscalNotaService';
 
 const org = (req: AuthenticatedRequest) => req.usuario!.organizacaoId;
@@ -64,6 +65,13 @@ export class FiscalController {
 
   static async atualizarNota(req: AuthenticatedRequest, res: Response) {
     res.status(200).json(await FiscalNotaService.atualizar(org(req), String(req.params.id), atualizarNotaFiscalSchema.parse(req.body)));
+  }
+
+  static async manifestar(req: AuthenticatedRequest, res: Response) {
+    const dados = manifestarNotaSchema.parse(req.body);
+    const autor = await autorDe(req.usuario!.id);
+    const resultado = await FiscalManifestacaoService.manifestar(org(req), String(req.params.id), dados.tipo, dados.justificativa, autor);
+    res.status(200).json({ resultado, nota: await FiscalNotaService.obter(org(req), String(req.params.id)) });
   }
 
   static async marcarTodasLidas(req: AuthenticatedRequest, res: Response) {

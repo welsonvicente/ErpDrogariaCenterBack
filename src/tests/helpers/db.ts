@@ -25,6 +25,7 @@ export async function resetDb() {
       criticas_pedido,
       trier_conexoes,
       paggpix_conexoes,
+      fiscal_manifestacoes,
       fiscal_emails,
       fiscal_consultas,
       fiscal_eventos,

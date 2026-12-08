@@ -96,3 +96,14 @@ export function enviadorFalso(falhas: Array<Error | null> = []) {
   };
   return { enviador, enviados, tentativas };
 }
+
+/** Resposta do NFeRecepcaoEvento4: lote (128) + um retEvento por evento. */
+export function respostaEventos(cStatLote: number, motivoLote: string, eventos: Array<{ chave: string; tpEvento: string; cStat: number; motivo: string; protocolo?: string }> = []) {
+  const itens = eventos
+    .map(
+      (e) =>
+        `<retEvento versao="1.00"><infEvento><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cOrgao>91</cOrgao><cStat>${e.cStat}</cStat><xMotivo>${e.motivo}</xMotivo><chNFe>${e.chave}</chNFe><tpEvento>${e.tpEvento}</tpEvento><xEvento>Evento</xEvento><nSeqEvento>1</nSeqEvento><dhRegEvento>2026-12-08T10:00:00-03:00</dhRegEvento>${e.protocolo ? `<nProt>${e.protocolo}</nProt>` : ''}</infEvento></retEvento>`,
+    )
+    .join('');
+  return `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"><soap:Body><nfeResultMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4"><retEnvEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><idLote>1</idLote><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cOrgao>91</cOrgao><cStat>${cStatLote}</cStat><xMotivo>${motivoLote}</xMotivo>${itens}</retEnvEvento></nfeResultMsg></soap:Body></soap:Envelope>`;
+}

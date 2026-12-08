@@ -71,6 +71,8 @@ export interface RequisicaoSefaz {
   certPem: string;
   keyPem: string;
   timeoutMs: number;
+  /** SOAPAction do serviço (padrão: distribuição de DF-e). */
+  acao?: string;
 }
 export type TransporteSefaz = (requisicao: RequisicaoSefaz) => Promise<{ status: number; corpo: string }>;
 
@@ -167,7 +169,7 @@ export const transporteHttps: TransporteSefaz = (requisicao) =>
         minVersion: 'TLSv1.2',
         timeout: requisicao.timeoutMs,
         headers: {
-          'Content-Type': 'application/soap+xml; charset=utf-8; action="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse"',
+          'Content-Type': `application/soap+xml; charset=utf-8; action="${requisicao.acao ?? 'http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse'}"`,
           'Content-Length': corpo.length,
         },
       },

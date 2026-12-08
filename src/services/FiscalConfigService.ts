@@ -74,6 +74,9 @@ export class FiscalConfigService {
     if ((dados.consultaAtiva || dados.ambiente === 1) && !cert) {
       throw new AppError('Envie o certificado digital antes de ligar a consulta ou usar o ambiente de produção.', 409);
     }
+    if (dados.cienciaAutomatica && !cert) {
+      throw new AppError('Envie o certificado digital antes de ligar a ciência automática.', 409);
+    }
     if (dados.consultaAtiva && cert && cert.validoAte.getTime() < Date.now()) {
       throw new AppError('O certificado digital está vencido. Envie um novo antes de ligar a consulta.', 409);
     }
@@ -95,7 +98,7 @@ export class FiscalConfigService {
       organizacaoId,
       autor,
       'fiscal.configuracao_alterada',
-      `Monitor Fiscal: consulta ${dados.consultaAtiva ? 'ligada' : 'desligada'}, ambiente ${dados.ambiente === 1 ? 'produção' : 'homologação'}, intervalo ${dados.intervaloMinutos} min.`,
+      `Monitor Fiscal: consulta ${dados.consultaAtiva ? 'ligada' : 'desligada'}, ciência automática ${dados.cienciaAutomatica ?? config.cienciaAutomatica ? 'ligada' : 'desligada'}, ambiente ${dados.ambiente === 1 ? 'produção' : 'homologação'}, intervalo ${dados.intervaloMinutos} min.`,
     );
     return this.obter(organizacaoId);
   }

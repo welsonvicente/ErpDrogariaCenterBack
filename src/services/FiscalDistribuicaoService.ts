@@ -7,6 +7,7 @@ import { EVENTOS_CANCELAMENTO, EVENTOS_MANIFESTACAO, EventoNfe, interpretarDocum
 import { consultarDistribuicao, ErroSefaz, normalizarNsu, TransporteSefaz } from '../utils/fiscal/sefaz';
 import { FiscalConfigService } from './FiscalConfigService';
 import { FiscalEmailService } from './FiscalEmailService';
+import { FiscalManifestacaoService, NIVEL_MANIFESTACAO } from './FiscalManifestacaoService';
 
 /** Quantas chamadas seguidas uma execução faz quando a SEFAZ diz que ainda há documentos (ultNSU < maxNSU). */
 export const MAX_CHAMADAS_POR_EXECUCAO = 10;
@@ -178,6 +179,13 @@ export class FiscalDistribuicaoService {
     );
     await consultas.save(consulta);
 
+    // Ciência automática (opcional, só da ciência): depois de gravar as notas. Se falhar, a consulta já está salva.
+    if (config.cienciaAutomatica && consulta.sucesso) {
+      await FiscalManifestacaoService.cienciaAutomatica(organizacaoId, agora).catch((erro) =>
+        logger.warn('Monitor Fiscal: ciência automática não executada', { organizacaoId, mensagem: erro instanceof Error ? erro.message : 'erro' }),
+      );
+    }
+
     logger.info('Monitor Fiscal: consulta concluída', { organizacaoId, origem, cstat: consulta.cstat, documentos: total.documentos, sucesso: consulta.sucesso });
     return {
       consultaId: consulta.id,
@@ -345,8 +353,12 @@ export class FiscalDistribuicaoService {
         nota.canceladaEm = nota.canceladaEm ?? doc.dataEvento ?? new Date();
         await notas.save(nota);
       } else if (EVENTOS_MANIFESTACAO[doc.tipoEvento]) {
-        nota.manifestacao = EVENTOS_MANIFESTACAO[doc.tipoEvento];
-        await notas.save(nota);
+        // só sobe na escada: um evento antigo (NSU fora de ordem) não desfaz uma decisão final
+        const nova = EVENTOS_MANIFESTACAO[doc.tipoEvento];
+        if (NIVEL_MANIFESTACAO[nova] >= NIVEL_MANIFESTACAO[nota.manifestacao]) {
+          nota.manifestacao = nova;
+          await notas.save(nota);
+        }
       }
     } else if (EVENTOS_CANCELAMENTO.includes(doc.tipoEvento)) {
       cancelou = true; // a nota ainda não chegou; ela nascerá cancelada (ver cancelamentoRegistrado)

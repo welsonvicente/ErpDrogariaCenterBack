@@ -1,9 +1,16 @@
-import { Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
 import { FiscalController } from '../controllers/FiscalController';
 import { authenticate, requireAdmin, requireGerente } from '../middlewares/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
+
+// Ciência e confirmação: gerência. Desconhecimento e "operação não realizada" contestam a nota: só ADMIN.
+const adminParaContestar = (req: Request, res: Response, next: NextFunction) => {
+  const tipo = (req.body as { tipo?: string } | undefined)?.tipo;
+  if (tipo === 'DESCONHECIMENTO' || tipo === 'NAO_REALIZADA') return requireAdmin(req, res, next);
+  return next();
+};
 
 // Notas fiscais de fornecedores são dado financeiro da gestão: ADMIN/GERENTE. Certificado e configuração: só ADMIN.
 router.use(authenticate, requireGerente);
@@ -25,6 +32,7 @@ router.get('/notas', asyncHandler(FiscalController.listarNotas));
 router.post('/notas/marcar-lidas', asyncHandler(FiscalController.marcarTodasLidas));
 router.get('/notas/:id', asyncHandler(FiscalController.obterNota));
 router.patch('/notas/:id', asyncHandler(FiscalController.atualizarNota));
+router.post('/notas/:id/manifestacoes', adminParaContestar, asyncHandler(FiscalController.manifestar));
 router.get('/notas/:id/xml', asyncHandler(FiscalController.baixarXml));
 router.get('/notas/:id/danfe', asyncHandler(FiscalController.baixarDanfe));
 router.post('/notas/:id/reenviar-email', asyncHandler(FiscalController.reenviarEmailDaNota));

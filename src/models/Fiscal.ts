@@ -378,3 +378,75 @@ export class FiscalEmail {
   @UpdateDateColumn({ name: 'atualizado_em' })
   atualizadoEm!: Date;
 }
+
+export type TipoManifestacaoNota = 'CIENCIA' | 'CONFIRMACAO' | 'DESCONHECIMENTO' | 'NAO_REALIZADA';
+export type SituacaoEnvioManifestacao = 'REGISTRADA' | 'REJEITADA' | 'FALHOU';
+
+/**
+ * Histórico das manifestações do destinatário enviadas por aqui: quem pediu (ou se foi a ciência automática),
+ * o que a SEFAZ respondeu e o protocolo. Guarda o XML enviado/recebido para auditoria (nunca o certificado).
+ */
+@Entity('fiscal_manifestacoes')
+@Index(['organizacaoId', 'chave'])
+@Index(['organizacaoId', 'enviadoEm'])
+export class FiscalManifestacao {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string;
+
+  @ManyToOne(() => Organizacao, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'organizacao_id' })
+  organizacao!: Organizacao;
+
+  @Column({ name: 'organizacao_id' })
+  organizacaoId!: string;
+
+  @Column({ name: 'nota_id', type: 'uuid', nullable: true })
+  notaId!: string | null;
+
+  @Column({ type: 'varchar', length: 44 })
+  chave!: string;
+
+  @Column({ type: 'varchar', length: 16 })
+  tipo!: TipoManifestacaoNota;
+
+  @Column({ name: 'tipo_evento', type: 'varchar', length: 6 })
+  tipoEvento!: string;
+
+  @Column({ type: 'int', default: 1 })
+  sequencia!: number;
+
+  @Column({ type: 'varchar', length: 10 })
+  origem!: 'MANUAL' | 'AUTOMATICA';
+
+  @Column({ type: 'varchar', length: 12 })
+  situacao!: SituacaoEnvioManifestacao;
+
+  @Column({ type: 'int', nullable: true })
+  cstat!: number | null;
+
+  @Column({ type: 'text', nullable: true })
+  motivo!: string | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  protocolo!: string | null;
+
+  /** Só na "operação não realizada". */
+  @Column({ type: 'text', nullable: true })
+  justificativa!: string | null;
+
+  @Column({ type: 'int' })
+  ambiente!: number;
+
+  /** Nome de quem manifestou (vazio na ciência automática). */
+  @Column({ name: 'usuario_nome', type: 'varchar', length: 160, nullable: true })
+  usuarioNome!: string | null;
+
+  @Column({ name: 'enviado_em', type: 'timestamptz' })
+  enviadoEm!: Date;
+
+  @Column({ name: 'xml_enviado', type: 'text', nullable: true })
+  xmlEnviado!: string | null;
+
+  @Column({ name: 'xml_retorno', type: 'text', nullable: true })
+  xmlRetorno!: string | null;
+}

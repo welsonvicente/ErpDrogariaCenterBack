@@ -8,6 +8,7 @@ import { gerarDanfeSimplificado } from '../utils/fiscal/danfe';
 import { interpretarDocumento, NfeCompleta } from '../utils/fiscal/nfe';
 import { FiscalConfigService } from './FiscalConfigService';
 import { FiscalDistribuicaoService } from './FiscalDistribuicaoService';
+import { FiscalManifestacaoService } from './FiscalManifestacaoService';
 import { smtpConfigurado } from './FiscalEmailService';
 
 const notas = () => AppDataSource.getRepository(FiscalNota);
@@ -84,12 +85,13 @@ export class FiscalNotaService {
   static async obter(organizacaoId: string, id: string) {
     const nota = await notas().findOne({ where: { id, organizacaoId } });
     if (!nota) throw AppError.notFound('Nota fiscal', id);
-    const [eventos, emails] = await Promise.all([
+    const [eventos, emails, manifestacoes] = await Promise.all([
       AppDataSource.getRepository(FiscalEvento).find({ where: { organizacaoId, chave: nota.chave }, order: { dataEvento: 'ASC' }, select: ['id', 'tipoEvento', 'sequencia', 'descricao', 'protocolo', 'dataEvento', 'criadoEm'] }),
       AppDataSource.getRepository(FiscalEmail).find({ where: { organizacaoId, notaId: nota.id }, order: { criadoEm: 'DESC' } }),
+      FiscalManifestacaoService.historico(organizacaoId, nota.chave),
     ]);
     const { xml, ...resto } = nota;
-    return { ...resumoDaNota(nota), observacao: resto.observacao, protocolo: resto.protocolo, nsu: resto.nsu, itens: resto.itens, eventos, emails: emails.map(emailPublico), tamanhoXml: xml ? Buffer.byteLength(xml) : 0 };
+    return { ...resumoDaNota(nota), observacao: resto.observacao, protocolo: resto.protocolo, nsu: resto.nsu, itens: resto.itens, eventos, emails: emails.map(emailPublico), manifestacoes, tamanhoXml: xml ? Buffer.byteLength(xml) : 0 };
   }
 
   static async atualizar(organizacaoId: string, id: string, dados: AtualizarNotaFiscalDTO) {
