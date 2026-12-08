@@ -11,6 +11,12 @@ import { FiscalManifestacaoService, NIVEL_MANIFESTACAO } from './FiscalManifesta
 
 /** Quantas chamadas seguidas uma execução faz quando a SEFAZ diz que ainda há documentos (ultNSU < maxNSU). */
 export const MAX_CHAMADAS_POR_EXECUCAO = 10;
+/**
+ * Pausa entre uma chamada e a seguinte DENTRO da mesma execução (a SEFAZ pune rajadas). Zero nos testes.
+ * Depois que uma execução bate no teto de chamadas com documentos ainda pendentes, só volta a consultar depois do
+ * intervalo normal (≥ 60 min): antes disso o agendador (a cada 5 min) repetia a rajada e a SEFAZ respondia cStat 656.
+ */
+export const PAUSA_ENTRE_CHAMADAS_MS = process.env.NODE_ENV === 'test' ? 0 : 3000;
 /** Esperas obrigatórias da SEFAZ. */
 export const MINUTOS_ESPERA_SEM_DOCUMENTOS = 60;
 export const MINUTOS_BLOQUEIO_CONSUMO_INDEVIDO = 61;
@@ -56,6 +62,8 @@ export class FiscalDistribuicaoService {
   /** Os testes trocam por uma SEFAZ de mentira; em produção fica vazio (HTTPS com certificado de cliente). */
   static transporte: TransporteSefaz | undefined;
   private static emExecucao = new Set<string>();
+  /** Os testes zeram; em produção é PAUSA_ENTRE_CHAMADAS_MS. */
+  static pausaEntreChamadasMs = PAUSA_ENTRE_CHAMADAS_MS;
 
   static estaExecutando(organizacaoId: string) {
     return this.emExecucao.has(organizacaoId);
@@ -94,6 +102,7 @@ export class FiscalDistribuicaoService {
 
     try {
       for (let chamada = 0; chamada < MAX_CHAMADAS_POR_EXECUCAO; chamada++) {
+        if (chamada > 0 && this.pausaEntreChamadasMs > 0) await new Promise((resolve) => setTimeout(resolve, this.pausaEntreChamadasMs));
         const retorno = await consultarDistribuicao(
           { ambiente: config.ambiente, cUFAutor: config.ufAutor, cnpj: config.cnpj, ultNSU: config.ultNsu },
           material,
@@ -148,6 +157,8 @@ export class FiscalDistribuicaoService {
         proxima = mais(agora, Math.max(MINUTOS_ESPERA_SEM_DOCUMENTOS, config.intervaloMinutos));
         break;
       }
+      // Bateu no teto de chamadas e ainda há documentos: esperar o intervalo normal antes de voltar (nunca rajadas seguidas).
+      if (proxima === null && consulta.sucesso) proxima = mais(agora, Math.max(MINUTOS_ESPERA_SEM_DOCUMENTOS, config.intervaloMinutos));
     } catch (erro) {
       consulta.sucesso = false;
       consulta.erro = erro instanceof Error ? erro.message : 'Falha desconhecida na consulta.';

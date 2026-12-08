@@ -312,7 +312,9 @@ describe('/api/fiscal (Monitor Fiscal)', () => {
       const r2 = await FiscalDistribuicaoService.executar(org.id, 'MANUAL', depois(5));
       expect(r2.chamadas).toBe(MAX_CHAMADAS_POR_EXECUCAO);
       expect(sefaz2.pedidos).toHaveLength(MAX_CHAMADAS_POR_EXECUCAO);
-      expect(r2.proximaConsultaEm).toBeNull(); // há mais documentos: o agendador continua no próximo ciclo
+      // há mais documentos, mas NUNCA rajadas seguidas: a próxima execução só depois do intervalo normal (senão a SEFAZ bloqueia com 656)
+      expect(r2.proximaConsultaEm!.getTime()).toBe(depois(5 + 60).getTime());
+      await expect(FiscalDistribuicaoService.executar(org.id, 'AGENDADA', depois(10))).rejects.toMatchObject({ statusCode: 409 });
     });
 
     it('falha de rede / SEFAZ fora do ar: não mexe no NSU, registra e tenta de novo só depois', async () => {
