@@ -26,6 +26,18 @@ const moeda = (v: number | null) => (v === null ? '—' : v.toLocaleString('pt-B
 const dataBr = (d: Date | null) => (d ? d.toLocaleDateString('pt-BR', { timeZone: 'America/Recife' }) : '—');
 const escapar = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** Começo (00:00 em Recife) do dia a partir do qual as rotinas automáticas valem; null = sem trava. */
+export function inicioDasRotinasAutomaticas(config: Pick<FiscalConfiguracao, 'automaticoAPartirDe'>): Date | null {
+  return config.automaticoAPartirDe ? new Date(`${String(config.automaticoAPartirDe).slice(0, 10)}T00:00:00-03:00`) : null;
+}
+
+/** A nota foi EMITIDA a partir da data inicial? Sem trava, sim; com trava, nota sem data de emissão não entra. */
+export function dentroDaTravaDeData(config: Pick<FiscalConfiguracao, 'automaticoAPartirDe'>, nota: Pick<FiscalNota, 'dataEmissao'>): boolean {
+  const inicio = inicioDasRotinasAutomaticas(config);
+  if (!inicio) return true;
+  return !!nota.dataEmissao && nota.dataEmissao.getTime() >= inicio.getTime();
+}
+
 export function smtpConfigurado() {
   return !!env.smtp.host && !!env.smtp.from;
 }
@@ -51,6 +63,36 @@ export class FiscalEmailService {
       .values({ organizacaoId: config.organizacaoId, notaId: nota.id, tipo, situacao: 'PENDENTE', destinatarios: config.emailsDestino })
       .orIgnore()
       .execute();
+  }
+
+  /** Caixa do Trier: só notas COMPLETAS (com XML). Independe do envio para a gestão. Roda na transação que gravou a nota. */
+  static async enfileirarTrier(manager: EntityManager, config: FiscalConfiguracao, nota: FiscalNota): Promise<void> {
+    if (!config.emailTrier || !nota.xml) return;
+    if (!dentroDaTravaDeData(config, nota)) return; // nota anterior à data inicial das rotinas automáticas
+    await manager
+      .createQueryBuilder()
+      .insert()
+      .into(FiscalEmail)
+      .values({ organizacaoId: config.organizacaoId, notaId: nota.id, tipo: 'TRIER', situacao: 'PENDENTE', destinatarios: [config.emailTrier] })
+      .orIgnore()
+      .execute();
+  }
+
+  /** Pedido da gestão: manda (de novo) o XML desta nota para a caixa do Trier. */
+  static async solicitarEnvioTrier(organizacaoId: string, notaId: string): Promise<FiscalEmail> {
+    const nota = await AppDataSource.getRepository(FiscalNota).findOne({ where: { id: notaId, organizacaoId } });
+    if (!nota) throw AppError.notFound('Nota fiscal', notaId);
+    const config = await AppDataSource.getRepository(FiscalConfiguracao).findOneOrFail({ where: { organizacaoId } });
+    if (!config.emailTrier) throw new AppError('Cadastre o e-mail do Trier nas configurações.', 409);
+    if (!nota.xml) throw new AppError('Esta nota só chegou em resumo: o XML completo ainda não está disponível para enviar ao Trier.', 409);
+    if (nota.situacao !== 'AUTORIZADA') throw new AppError('Nota cancelada ou denegada não é enviada ao Trier.', 409);
+    const repo = AppDataSource.getRepository(FiscalEmail);
+    const existente = await repo.findOne({ where: { organizacaoId, notaId, tipo: 'TRIER' } });
+    if (existente) {
+      Object.assign(existente, { situacao: 'REENVIO_SOLICITADO', tentativas: 0, erro: null, destinatarios: [config.emailTrier], proximaTentativaEm: null });
+      return repo.save(existente);
+    }
+    return repo.save(repo.create({ organizacaoId, notaId, tipo: 'TRIER', situacao: 'REENVIO_SOLICITADO', destinatarios: [config.emailTrier] }));
   }
 
   /** Reenvio pedido pela gestão: volta para a fila (cria o registro se a nota nunca entrou nela). */
@@ -137,6 +179,22 @@ export class FiscalEmailService {
 
   static async montarMensagem(config: FiscalConfiguracao, nota: FiscalNota, email: FiscalEmail): Promise<{ mensagem: MensagemFiscal; porLink: boolean }> {
     const numero = nota.numero ?? '—';
+    if (email.tipo === 'TRIER') {
+      // Mensagem enxuta para o leitor do Trier: um XML por e-mail, sem DANFE, sem link, sem aviso.
+      if (!nota.xml) throw new Error('A nota não tem XML completo para enviar ao Trier.');
+      const assuntoTrier = `NF-e ${numero} — ${nota.emitenteNome ?? 'Fornecedor'}`;
+      return {
+        porLink: false,
+        mensagem: {
+          from: env.smtp.from ?? 'monitor-fiscal@localhost',
+          to: email.destinatarios,
+          subject: assuntoTrier,
+          text: `XML da NF-e ${numero} (chave ${nota.chave}) em anexo.`,
+          html: `<p>XML da NF-e ${escapar(numero)} (chave ${escapar(nota.chave)}) em anexo.</p>`,
+          attachments: [{ filename: `NFe${nota.chave}.xml`, content: Buffer.from(nota.xml, 'utf8'), contentType: 'application/xml' }],
+        },
+      };
+    }
     const assunto = `NF-e ${numero} — ${nota.emitenteNome ?? 'Fornecedor'} — ${moeda(nota.valorTotal)}`;
     const organizacao = await AppDataSource.getRepository(Organizacao).findOne({ where: { id: nota.organizacaoId }, select: ['id', 'slug'] });
     const link = `${env.appUrl}/${organizacao?.slug ?? ''}/gerente/fiscal/notas?nota=${nota.id}`;

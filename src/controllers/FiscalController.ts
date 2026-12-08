@@ -108,6 +108,12 @@ export class FiscalController {
     res.status(202).json({ fila });
   }
 
+  static async enviarAoTrier(req: AuthenticatedRequest, res: Response) {
+    await FiscalEmailService.solicitarEnvioTrier(org(req), String(req.params.id));
+    const fila = await FiscalEmailService.processarFila(org(req)).catch(() => undefined);
+    res.status(202).json({ fila });
+  }
+
   static async reenviarFalhos(req: AuthenticatedRequest, res: Response) {
     const reenfileirados = await FiscalEmailService.reenviarFalhos(org(req));
     const fila = await FiscalEmailService.processarFila(org(req)).catch(() => undefined);

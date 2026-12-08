@@ -314,7 +314,10 @@ export class FiscalDistribuicaoService {
       canceladaEm: situacao === 'CANCELADA' ? (existente?.canceladaEm ?? cancelamento ?? new Date()) : null,
     };
     const nota = existente ? await repo.save(Object.assign(existente, campos)) : await repo.save(repo.create({ organizacaoId: config.organizacaoId, chave: doc.chave, ...campos }));
-    if (situacao !== 'CANCELADA') await FiscalEmailService.enfileirar(manager, config, nota, 'XML');
+    if (situacao !== 'CANCELADA') {
+      await FiscalEmailService.enfileirar(manager, config, nota, 'XML');
+      await FiscalEmailService.enfileirarTrier(manager, config, nota);
+    }
     return !existente;
   }
 

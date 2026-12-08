@@ -20,6 +20,7 @@ import {
 import { ErroSefaz, TransporteSefaz, transporteHttps } from '../utils/fiscal/sefaz';
 import { AuditoriaService } from './AuditoriaService';
 import { AutorFiscal, FiscalConfigService } from './FiscalConfigService';
+import { inicioDasRotinasAutomaticas } from './FiscalEmailService';
 
 /** Quantas notas a ciência automática manifesta por rodada (cada rodada = no máx. 5 chamadas de 20 eventos). */
 export const MAX_CIENCIA_AUTOMATICA_POR_RODADA = 100;
@@ -116,7 +117,8 @@ export class FiscalManifestacaoService {
     const total = { enviadas: 0, registradas: 0, falhas: 0 };
     if (!config.cienciaAutomatica) return total;
     const limite = new Date(agora.getTime() - HORAS_ENTRE_TENTATIVAS_AUTOMATICAS * 3_600_000);
-    const candidatas = await repoNotas()
+    const desde = inicioDasRotinasAutomaticas(config);
+    const consulta = repoNotas()
       .createQueryBuilder('n')
       .where('n.organizacao_id = :organizacaoId', { organizacaoId })
       .andWhere(`n.situacao = 'AUTORIZADA' AND n.manifestacao = 'SEM_MANIFESTACAO' AND n.tipo_documento = 'RESUMO'`)
@@ -125,8 +127,10 @@ export class FiscalManifestacaoService {
         { limite },
       )
       .orderBy('n.data_emissao', 'DESC', 'NULLS LAST')
-      .limit(MAX_CIENCIA_AUTOMATICA_POR_RODADA)
-      .getMany();
+      .limit(MAX_CIENCIA_AUTOMATICA_POR_RODADA);
+    // Trava de data: notas emitidas antes não entram na ciência automática (continuam disponíveis para a ciência manual).
+    if (desde) consulta.andWhere('n.data_emissao >= :desde', { desde });
+    const candidatas = await consulta.getMany();
     if (candidatas.length === 0) return total;
 
     for (let i = 0; i < candidatas.length; i += MAX_EVENTOS_POR_LOTE) {

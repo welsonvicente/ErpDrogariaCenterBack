@@ -17,7 +17,8 @@ export function cnpjValido(valor: string): boolean {
   return digito(d.slice(0, 12)) === Number(d[12]) && digito(d.slice(0, 13)) === Number(d[13]);
 }
 
-export const salvarConfiguracaoFiscalSchema = z.object({
+export const salvarConfiguracaoFiscalSchema = z
+  .object({
   cnpj: z
     .string()
     .trim()
@@ -29,12 +30,24 @@ export const salvarConfiguracaoFiscalSchema = z.object({
   intervaloMinutos: z.number().int().min(60, 'A SEFAZ exige esperar pelo menos 60 minutos quando não há documentos novos.').max(1440, 'Use no máximo 1440 minutos (24 h).'),
   emailsDestino: z.array(z.string().trim().toLowerCase().email('E-mail inválido.')).max(10, 'Use no máximo 10 destinatários.'),
   enviarEmail: z.boolean(),
+  /** Caixa que o Trier lê para importar o XML (vazio = desligado). */
+  emailTrier: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? null : v), z.string().trim().toLowerCase().email('E-mail do Trier inválido.').max(160).nullish().transform((v) => v ?? null)),
   avisarResumo: z.boolean(),
   anexarDanfe: z.boolean(),
   limiteAnexosMb: z.number().int().min(1).max(25),
   /** Ciência da operação automática das notas em resumo (só a ciência; nunca as demais manifestações). */
   cienciaAutomatica: z.boolean().optional(),
-});
+  /** Trava das rotinas automáticas: só notas emitidas a partir deste dia (AAAA-MM-DD). Obrigatória para ligar qualquer uma delas. */
+  automaticoAPartirDe: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+    z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data inválida.').refine((v) => !Number.isNaN(new Date(`${v}T00:00:00-03:00`).getTime()), 'Data inválida.').nullish().transform((v) => v ?? null),
+  ),
+  })
+  .superRefine((v, ctx) => {
+    if ((v.cienciaAutomatica || v.emailTrier) && !v.automaticoAPartirDe) {
+      ctx.addIssue({ code: 'custom', path: ['automaticoAPartirDe'], message: 'Informe a partir de qual data de emissão as rotinas automáticas (ciência automática e envio ao Trier) valem. Sem isso a primeira consulta trataria até 90 dias de notas antigas.' });
+    }
+  });
 export type SalvarConfiguracaoFiscalDTO = z.infer<typeof salvarConfiguracaoFiscalSchema>;
 
 /** O arquivo vai em base64 dentro do JSON (um .pfx tem poucos KB). */
@@ -72,7 +85,7 @@ export const manifestarNotaSchema = z
   })
   .superRefine((v, ctx) => {
     if (v.tipo === 'NAO_REALIZADA') {
-      const n = (v.justificativa ?? '').replace(/s+/g, ' ').trim().length;
+      const n = (v.justificativa ?? '').replace(/\s+/g, ' ').trim().length;
       if (n < 15 || n > 255) ctx.addIssue({ code: 'custom', path: ['justificativa'], message: 'Explique o motivo da operação não realizada (de 15 a 255 caracteres).' });
     }
   });

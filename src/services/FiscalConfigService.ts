@@ -53,6 +53,8 @@ export class FiscalConfigService {
       intervaloMinutos: config.intervaloMinutos,
       emailsDestino: config.emailsDestino,
       enviarEmail: config.enviarEmail,
+      emailTrier: config.emailTrier,
+      automaticoAPartirDe: config.automaticoAPartirDe,
       avisarResumo: config.avisarResumo,
       anexarDanfe: config.anexarDanfe,
       limiteAnexosMb: config.limiteAnexosMb,

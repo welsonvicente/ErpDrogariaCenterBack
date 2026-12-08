@@ -35,6 +35,7 @@ router.patch('/notas/:id', asyncHandler(FiscalController.atualizarNota));
 router.post('/notas/:id/manifestacoes', adminParaContestar, asyncHandler(FiscalController.manifestar));
 router.get('/notas/:id/xml', asyncHandler(FiscalController.baixarXml));
 router.get('/notas/:id/danfe', asyncHandler(FiscalController.baixarDanfe));
+router.post('/notas/:id/enviar-trier', asyncHandler(FiscalController.enviarAoTrier));
 router.post('/notas/:id/reenviar-email', asyncHandler(FiscalController.reenviarEmailDaNota));
 
 router.get('/fornecedores', asyncHandler(FiscalController.fornecedores));

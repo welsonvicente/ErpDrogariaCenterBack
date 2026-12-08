@@ -12,6 +12,7 @@
 import https from 'https';
 import zlib from 'zlib';
 import { XMLParser } from 'fast-xml-parser';
+import { AUTORIDADES_SEFAZ } from './cadeiasSefaz';
 
 export type AmbienteFiscal = 1 | 2;
 
@@ -166,6 +167,8 @@ export const transporteHttps: TransporteSefaz = (requisicao) =>
         path: url.pathname + url.search,
         cert: requisicao.certPem,
         key: requisicao.keyPem,
+        // verificação do servidor SEMPRE ligada; só acrescentamos as cadeias que a SEFAZ não envia (ver cadeiasSefaz.ts)
+        ca: AUTORIDADES_SEFAZ,
         minVersion: 'TLSv1.2',
         timeout: requisicao.timeoutMs,
         headers: {

@@ -13,7 +13,8 @@ export type TipoDocumentoNota = 'RESUMO' | 'COMPLETA';
 export type SituacaoManifestacao = 'SEM_MANIFESTACAO' | 'CIENCIA' | 'CONFIRMACAO' | 'DESCONHECIMENTO' | 'NAO_REALIZADA';
 export type OrigemConsulta = 'AGENDADA' | 'MANUAL';
 export type SituacaoEmail = 'PENDENTE' | 'PROCESSANDO' | 'ENVIADO' | 'FALHOU' | 'REENVIO_SOLICITADO';
-export type TipoEmail = 'XML' | 'AVISO';
+/** XML = e-mail da gestão (XML + DANFE); AVISO = só o resumo; TRIER = só o XML, para a caixa que o Trier lê. */
+export type TipoEmail = 'XML' | 'AVISO' | 'TRIER';
 
 @Entity('fiscal_configuracoes')
 @Index(['organizacaoId'], { unique: true })
@@ -65,7 +66,19 @@ export class FiscalConfiguracao {
   @Column({ name: 'limite_anexos_mb', type: 'int', default: 15 })
   limiteAnexosMb!: number;
 
-  /** Ciência da operação automática (nasce desligada; só habilitada na 2ª entrega). */
+  /** Caixa de e-mail que o Trier lê para importar as NF-e de entrada: recebe SÓ o XML, um por e-mail. Vazio = não envia. */
+  @Column({ name: 'email_trier', type: 'varchar', length: 160, nullable: true })
+  emailTrier!: string | null;
+
+  /**
+   * Trava das rotinas AUTOMÁTICAS (ciência automática e envio ao Trier): só notas EMITIDAS a partir deste dia (AAAA-MM-DD, dia
+   * de calendário em Recife). Evita que a 1ª consulta (até ~90 dias de notas) dê ciência e mande para o Trier o que já foi lançado.
+   * Ações manuais não são afetadas.
+   */
+  @Column({ name: 'automatico_a_partir_de', type: 'date', nullable: true })
+  automaticoAPartirDe!: string | null;
+
+  /** Ciência da operação automática (nasce desligada). */
   @Column({ name: 'ciencia_automatica', type: 'boolean', default: false })
   cienciaAutomatica!: boolean;
 

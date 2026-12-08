@@ -10,6 +10,7 @@ import { FiscalManifestacaoService } from '../services/FiscalManifestacaoService
 import { resetDb } from '../tests/helpers/db';
 import { criarAdmin, criarOrganizacao, gerarToken } from '../tests/helpers/factory';
 import { chaveNfe, CNPJ_LOJA, docProcEvento, docResNFe, gerarPfx, respostaEventos, respostaSoap, sefazFalsa } from '../tests/helpers/fiscal';
+import { manifestarNotaSchema } from '../dtos/fiscal.dto';
 import { idDoEvento, montarEventoAssinado } from '../utils/fiscal/evento';
 
 const T0 = new Date('2026-12-08T13:00:00Z');
@@ -91,6 +92,12 @@ describe('Monitor Fiscal — manifestação do destinatário', () => {
       expect(() => montarEventoAssinado({ chave: chaveNfe(1), tipo: 'NAO_REALIZADA', cnpj: CNPJ_LOJA, ambiente: 2, justificativa: 'curta' }, material)).toThrow(/justificativa/);
       expect(() => montarEventoAssinado({ chave: '123', tipo: 'CIENCIA', cnpj: CNPJ_LOJA, ambiente: 2 }, material)).toThrow(/Chave/);
     });
+  });
+
+  it('o tamanho da justificativa é contado em caracteres reais (sequência de "s" e espaços repetidos)', () => {
+    expect(manifestarNotaSchema.safeParse({ tipo: 'NAO_REALIZADA', justificativa: 's'.repeat(15) }).success).toBe(true);
+    expect(manifestarNotaSchema.safeParse({ tipo: 'NAO_REALIZADA', justificativa: `a${' '.repeat(30)}b` }).success).toBe(false); // espaços repetidos contam como um só
+    expect(manifestarNotaSchema.safeParse({ tipo: 'CIENCIA' }).success).toBe(true);
   });
 
   describe('manifestação manual', () => {
@@ -233,7 +240,7 @@ describe('Monitor Fiscal — manifestação do destinatário', () => {
     });
 
     it('ligada: depois da consulta manda a ciência das notas em resumo num lote só, e nada além da ciência', async () => {
-      const { org } = await pronto({ cienciaAutomatica: true });
+      const { org } = await pronto({ cienciaAutomatica: true, automaticoAPartirDe: '2026-12-01' });
       const [c1, c2, c3] = [chaveNfe(1), chaveNfe(2), chaveNfe(3)];
       const sefaz = sefazFalsa([respostaEventos(128, 'ok', [c1, c2].map((c, i) => ({ chave: c, tpEvento: '210210', cStat: 135, motivo: 'registrado', protocolo: `89126000000000${i + 1}` })))]);
       FiscalManifestacaoService.transporte = sefaz.transporte;
@@ -250,8 +257,22 @@ describe('Monitor Fiscal — manifestação do destinatário', () => {
       expect((await historico(c1))[0]).toMatchObject({ origem: 'AUTOMATICA', usuarioNome: null, protocolo: '891260000000001' });
     });
 
+    it('trava de data: notas emitidas antes da data inicial ficam de fora da ciência automática, mas dá para dar ciência manual', async () => {
+      const { org, tokenGerente } = await pronto({ cienciaAutomatica: true, automaticoAPartirDe: '2026-12-06' }); // as notas de teste foram emitidas em 05/12
+      const chave = chaveNfe(11);
+      const sefaz = sefazFalsa([]);
+      FiscalManifestacaoService.transporte = sefaz.transporte;
+      FiscalDistribuicaoService.transporte = sefazFalsa([respostaSoap(138, 'ok', 1, 1, [docResNFe(1, chave)])]).transporte;
+      await FiscalDistribuicaoService.executar(org.id, 'AGENDADA', T0);
+      expect(sefaz.pedidos).toHaveLength(0);
+      expect((await nota(chave)).manifestacao).toBe('SEM_MANIFESTACAO');
+
+      sefaz.fila.push(registrada(chave, '210210'));
+      expect((await manifestar(tokenGerente, (await nota(chave)).id, { tipo: 'CIENCIA' })).status).toBe(200);
+    });
+
     it('falha de comunicação não derruba a consulta nem repete a tentativa antes do prazo', async () => {
-      const { org } = await pronto({ cienciaAutomatica: true });
+      const { org } = await pronto({ cienciaAutomatica: true, automaticoAPartirDe: '2026-12-01' });
       const chave = chaveNfe(9);
       const sefaz = sefazFalsa([new Error('ETIMEDOUT')]);
       FiscalManifestacaoService.transporte = sefaz.transporte;
@@ -275,10 +296,12 @@ describe('Monitor Fiscal — manifestação do destinatário', () => {
       const admin = await criarAdmin(org.id);
       const token = gerarToken(admin);
       const atual = (await request(app).get('/api/fiscal/configuracao').set(auth(token))).body;
-      const sem = await request(app).put('/api/fiscal/configuracao').set(auth(token)).send({ ...atual, cienciaAutomatica: true });
+      const semData = await request(app).put('/api/fiscal/configuracao').set(auth(token)).send({ ...atual, cienciaAutomatica: true });
+      expect(semData.status).toBe(422); // a trava de data é obrigatória
+      const sem = await request(app).put('/api/fiscal/configuracao').set(auth(token)).send({ ...atual, cienciaAutomatica: true, automaticoAPartirDe: '2026-12-01' });
       expect(sem.status).toBe(409);
       expect((await request(app).put('/api/fiscal/certificado').set(auth(token)).send({ arquivoBase64: pfx.base64, senha: pfx.senha })).status).toBe(200);
-      const com = await request(app).put('/api/fiscal/configuracao').set(auth(token)).send({ ...atual, cienciaAutomatica: true });
+      const com = await request(app).put('/api/fiscal/configuracao').set(auth(token)).send({ ...atual, cienciaAutomatica: true, automaticoAPartirDe: '2026-12-01' });
       expect(com.status).toBe(200);
       expect(com.body.cienciaAutomatica).toBe(true);
     });
