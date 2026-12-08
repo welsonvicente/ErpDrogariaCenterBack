@@ -259,6 +259,16 @@ export class EstoqueService {
         .execute();
     }
 
+    // Preço de venda: só entra quando a fonte (API do Trier ou coluna da planilha) trouxe um; sem ele, o que já está cadastrado fica.
+    const comPreco = linhas.filter((l) => l.precoVenda !== null && l.precoVenda !== undefined);
+    for (let i = 0; i < comPreco.length; i += TAMANHO_LOTE_INSERT) {
+      const parte = comPreco.slice(i, i + TAMANHO_LOTE_INSERT);
+      await manager.query(
+        `UPDATE estoque_produtos p SET preco_venda = v.preco FROM unnest($1::text[], $2::numeric[]) AS v(codigo, preco) WHERE p.organizacao_id = $3 AND p.codigo_trier = v.codigo`,
+        [parte.map((l) => l.codigoTrier), parte.map((l) => l.precoVenda), organizacaoId],
+      );
+    }
+
     const codigosDoArquivo = linhas.map((l) => l.codigoTrier);
     const saiu = await manager
       .createQueryBuilder()

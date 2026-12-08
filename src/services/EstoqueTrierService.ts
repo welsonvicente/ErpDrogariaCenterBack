@@ -20,6 +20,7 @@ interface ProdutoTrier {
   codigoGrupo?: number | string | null;
   nomeGrupo?: string | null;
   valorCusto?: number | null;
+  valorVenda?: number | null;
   valorCustoMedio?: number | null;
   quantidadeEstoque?: number | null;
   ativo?: boolean;
@@ -285,6 +286,8 @@ export class EstoqueTrierService {
         dataUltimaEntrada: entrada,
         qtdUltimaCompra: null,
         precoUltimaCompra: numero(estoque?.valorUltimaEntrada),
+        // preço de venda do cadastro do Trier (alimenta o preço de antes do cartaz de oferta)
+        precoVenda: numero(p.valorVenda),
       });
     }
     if (linhas.length === 0) {

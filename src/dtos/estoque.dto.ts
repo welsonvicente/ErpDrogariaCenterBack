@@ -53,6 +53,8 @@ export const linhaImportacaoSchema = z.object({
   dataUltimaEntrada: dataIso.nullish().transform((v) => v ?? null),
   qtdUltimaCompra: numeroOpcional,
   precoUltimaCompra: numeroOpcional,
+  /** Preço de venda atual quando a fonte traz (API do Trier ou coluna da planilha). Ausente = não mexe no que já está cadastrado. */
+  precoVenda: z.number().finite().min(0).nullish().transform((v) => v ?? null),
 });
 export type LinhaImportacaoDTO = z.infer<typeof linhaImportacaoSchema>;
 
