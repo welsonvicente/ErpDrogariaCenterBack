@@ -19,6 +19,13 @@ router.delete('/paggpix', asyncHandler(ConciliadorController.removerPaggpix));
 router.post('/paggpix/testar', asyncHandler(ConciliadorController.testarPaggpix));
 router.get('/paggpix/recebimentos', asyncHandler(ConciliadorController.recebimentosPaggpix));
 
+// Cielo (API EXTC / Extrato Eletrônico): certificado mTLS, Client ID/Secret e chave HMAC cifrados no banco (nunca devolvidos).
+router.get('/cielo', asyncHandler(ConciliadorController.obterCielo));
+router.put('/cielo', asyncHandler(ConciliadorController.salvarCielo));
+router.delete('/cielo', asyncHandler(ConciliadorController.removerCielo));
+router.post('/cielo/testar', asyncHandler(ConciliadorController.testarCielo));
+router.get('/cielo/arquivos/resumo', asyncHandler(ConciliadorController.resumoArquivosCielo));
+
 router.get('/sessao', asyncHandler(ConciliadorController.obterSessao));
 router.get('/sessao/marca', asyncHandler(ConciliadorController.marcaDaSessao));
 router.put('/sessao', asyncHandler(ConciliadorController.salvarSessao));

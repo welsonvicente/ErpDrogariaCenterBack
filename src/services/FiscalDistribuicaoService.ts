@@ -45,6 +45,8 @@ export interface ResultadoExecucao {
   notasNovas: number;
   eventos: number;
   cancelamentos: number;
+  /** Documentos que a SEFAZ entregou de novo (nota já guardada): não foram cadastrados nem enviados outra vez. */
+  duplicados: number;
   ultNsu: string;
   maxNsu: string;
   proximaConsultaEm: Date | null;
@@ -56,6 +58,7 @@ interface ContagemLote {
   notasNovas: number;
   eventos: number;
   cancelamentos: number;
+  duplicados: number;
 }
 
 export class FiscalDistribuicaoService {
@@ -97,7 +100,7 @@ export class FiscalDistribuicaoService {
     const consulta = await consultas.save(
       consultas.create({ organizacaoId, origem, ambiente: config.ambiente, iniciadaEm: agora, nsuInicial: config.ultNsu, nsuFinal: config.ultNsu }),
     );
-    const total: ContagemLote = { documentos: 0, notasNovas: 0, eventos: 0, cancelamentos: 0 };
+    const total: ContagemLote = { documentos: 0, notasNovas: 0, eventos: 0, cancelamentos: 0, duplicados: 0 };
     let proxima: Date | null = null;
 
     try {
@@ -140,6 +143,7 @@ export class FiscalDistribuicaoService {
           total.notasNovas += contagem.notasNovas;
           total.eventos += contagem.eventos;
           total.cancelamentos += contagem.cancelamentos;
+          total.duplicados += contagem.duplicados;
           config.ultNsu = retorno.ultNSU;
           consulta.nsuFinal = config.ultNsu;
           if (retorno.ultNSU >= retorno.maxNSU) {
@@ -171,6 +175,7 @@ export class FiscalDistribuicaoService {
     consulta.notasNovas = total.notasNovas;
     consulta.eventos = total.eventos;
     consulta.cancelamentos = total.cancelamentos;
+    consulta.duplicados = total.duplicados;
     consulta.nsuFinal = config.ultNsu;
     consulta.terminouEm = new Date();
     config.ultimaConsultaEm = agora;
@@ -208,6 +213,7 @@ export class FiscalDistribuicaoService {
       notasNovas: total.notasNovas,
       eventos: total.eventos,
       cancelamentos: total.cancelamentos,
+      duplicados: total.duplicados,
       ultNsu: config.ultNsu,
       maxNsu: config.maxNsu,
       proximaConsultaEm: config.proximaConsultaEm,
@@ -237,14 +243,18 @@ export class FiscalDistribuicaoService {
 
   private static gravarLote(config: FiscalConfiguracao, documentos: Array<{ nsu: string; schema: string; xml: string }>): Promise<ContagemLote> {
     return AppDataSource.transaction(async (manager) => {
-      const contagem: ContagemLote = { documentos: 0, notasNovas: 0, eventos: 0, cancelamentos: 0 };
+      const contagem: ContagemLote = { documentos: 0, notasNovas: 0, eventos: 0, cancelamentos: 0, duplicados: 0 };
       for (const bruto of documentos) {
         const doc = interpretarDocumento(bruto);
         contagem.documentos += 1;
         if (doc.tipo === 'RESUMO_NFE') {
-          if (await this.gravarResumo(manager, config, doc)) contagem.notasNovas += 1;
+          const r = await this.gravarResumo(manager, config, doc);
+          if (r === 'NOVA') contagem.notasNovas += 1;
+          else contagem.duplicados += 1;
         } else if (doc.tipo === 'NFE_COMPLETA') {
-          if (await this.gravarCompleta(manager, config, doc)) contagem.notasNovas += 1;
+          const r = await this.gravarCompleta(manager, config, doc);
+          if (r === 'NOVA') contagem.notasNovas += 1;
+          else if (r === 'DUPLICADA') contagem.duplicados += 1;
         } else if (doc.tipo === 'EVENTO') {
           const r = await this.gravarEvento(manager, config.organizacaoId, doc);
           if (r.novo) contagem.eventos += 1;
@@ -263,8 +273,8 @@ export class FiscalDistribuicaoService {
     return evento ? (evento.dataEvento ?? evento.criadoEm) : null;
   }
 
-  /** @returns true se a nota é nova. */
-  private static async gravarResumo(manager: EntityManager, config: FiscalConfiguracao, doc: ResumoNfe): Promise<boolean> {
+  /** @returns 'NOVA' se a nota é nova; 'DUPLICADA' se a SEFAZ entregou de novo um resumo de nota que já estava guardada. */
+  private static async gravarResumo(manager: EntityManager, config: FiscalConfiguracao, doc: ResumoNfe): Promise<'NOVA' | 'DUPLICADA'> {
     const repo = manager.getRepository(FiscalNota);
     const existente = await repo.findOne({ where: { organizacaoId: config.organizacaoId, chave: doc.chave } });
     if (existente) {
@@ -274,7 +284,7 @@ export class FiscalDistribuicaoService {
         if (doc.situacao === 'CANCELADA') existente.canceladaEm = existente.canceladaEm ?? new Date();
         await repo.save(existente);
       }
-      return false;
+      return 'DUPLICADA';
     }
     const cancelamento = await this.cancelamentoRegistrado(manager, config.organizacaoId, doc.chave);
     const situacao: SituacaoNota = cancelamento ? 'CANCELADA' : doc.situacao;
@@ -297,14 +307,17 @@ export class FiscalDistribuicaoService {
       }),
     );
     if (situacao !== 'CANCELADA') await FiscalEmailService.enfileirar(manager, config, nota, 'AVISO');
-    return true;
+    return 'NOVA';
   }
 
-  /** @returns true se a nota é nova (ou se só tínhamos o resumo e agora temos o XML — conta como novidade para o e-mail, não para o painel). */
-  private static async gravarCompleta(manager: EntityManager, config: FiscalConfiguracao, doc: NfeCompleta): Promise<boolean> {
+  /**
+   * @returns 'NOVA' se a nota é nova; 'COMPLETADA' se só tínhamos o resumo e agora temos o XML (entra na fila de e-mail, não conta
+   * como nota nova no painel); 'DUPLICADA' se a SEFAZ entregou de novo um XML já guardado (nada é cadastrado nem enviado outra vez).
+   */
+  private static async gravarCompleta(manager: EntityManager, config: FiscalConfiguracao, doc: NfeCompleta): Promise<'NOVA' | 'COMPLETADA' | 'DUPLICADA'> {
     const repo = manager.getRepository(FiscalNota);
     const existente = await repo.findOne({ where: { organizacaoId: config.organizacaoId, chave: doc.chave } });
-    if (existente?.tipoDocumento === 'COMPLETA') return false; // reentrega do mesmo documento
+    if (existente?.tipoDocumento === 'COMPLETA') return 'DUPLICADA'; // reentrega do mesmo documento
 
     const cancelamento = await this.cancelamentoRegistrado(manager, config.organizacaoId, doc.chave);
     const situacao: SituacaoNota = cancelamento || existente?.situacao === 'CANCELADA' ? 'CANCELADA' : doc.situacao;
@@ -329,7 +342,7 @@ export class FiscalDistribuicaoService {
       await FiscalEmailService.enfileirar(manager, config, nota, 'XML');
       await FiscalEmailService.enfileirarTrier(manager, config, nota);
     }
-    return !existente;
+    return existente ? 'COMPLETADA' : 'NOVA';
   }
 
   private static async gravarEvento(manager: EntityManager, organizacaoId: string, doc: EventoNfe): Promise<{ novo: boolean; cancelou: boolean }> {

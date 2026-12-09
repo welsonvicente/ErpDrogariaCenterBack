@@ -4,6 +4,7 @@ import { logger } from '../config/logger';
 import { FiscalConfiguracao } from '../models/Fiscal';
 import { FiscalDistribuicaoService } from '../services/FiscalDistribuicaoService';
 import { FiscalEmailService } from '../services/FiscalEmailService';
+import { FiscalEnvioXmlService } from '../services/FiscalEnvioXmlService';
 
 /**
  * Agendador do Monitor Fiscal. A cada 5 minutos só VERIFICA se alguma organização está na hora de consultar
@@ -13,10 +14,17 @@ import { FiscalEmailService } from '../services/FiscalEmailService';
  * Só é registrado em `server.ts` (nunca em `app.ts`), como os outros jobs.
  */
 export async function rodarCicloFiscal(): Promise<void> {
+  // 1) Consulta à SEFAZ: independente do envio de e-mail (modo e horário do lote não a afetam).
   await FiscalDistribuicaoService.executarAgendadas();
+  // 2) E-mails: uma falha aqui (SMTP fora do ar, por exemplo) nunca interrompe a consulta nem as outras organizações.
   const organizacoes = await AppDataSource.getRepository(FiscalConfiguracao).find({ select: ['organizacaoId'] });
   for (const { organizacaoId } of organizacoes) {
-    await FiscalEmailService.processarFila(organizacaoId);
+    try {
+      await FiscalEmailService.processarFila(organizacaoId); // modo IMEDIATO, reenvios pedidos e Trier
+      await FiscalEnvioXmlService.executarSeDevido(organizacaoId); // modo LOTE: no horário configurado
+    } catch (erro) {
+      logger.error('Monitor Fiscal: falha no envio de e-mails', { organizacaoId, mensagem: erro instanceof Error ? erro.message : String(erro) });
+    }
   }
 }
 

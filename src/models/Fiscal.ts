@@ -12,7 +12,13 @@ export type SituacaoNota = 'AUTORIZADA' | 'CANCELADA' | 'DENEGADA';
 export type TipoDocumentoNota = 'RESUMO' | 'COMPLETA';
 export type SituacaoManifestacao = 'SEM_MANIFESTACAO' | 'CIENCIA' | 'CONFIRMACAO' | 'DESCONHECIMENTO' | 'NAO_REALIZADA';
 export type OrigemConsulta = 'AGENDADA' | 'MANUAL';
-export type SituacaoEmail = 'PENDENTE' | 'PROCESSANDO' | 'ENVIADO' | 'FALHOU' | 'REENVIO_SOLICITADO';
+/** DISPENSADO = nunca foi preciso enviar (ex.: aviso de resumo que perdeu o sentido porque o XML chegou antes do lote). */
+export type SituacaoEmail = 'PENDENTE' | 'PROCESSANDO' | 'ENVIADO' | 'FALHOU' | 'REENVIO_SOLICITADO' | 'DISPENSADO';
+/** IMEDIATO = um e-mail por nota assim que o XML chega; LOTE = um e-mail diário (no horário configurado) com todos os XML novos. */
+export type ModoEnvioXml = 'IMEDIATO' | 'LOTE';
+/** De onde veio o XML: SEFAZ (padrão), direto do fornecedor ou ambos (preparado para a integração futura com a caixa de entrada). */
+export type OrigemNota = 'SEFAZ' | 'FORNECEDOR' | 'AMBOS';
+export type OrigemEnvioLote = 'AGENDADO' | 'RETENTATIVA' | 'MANUAL' | 'IMEDIATO';
 /** XML = e-mail da gestão (XML + DANFE); AVISO = só o resumo; TRIER = só o XML, para a caixa que o Trier lê. */
 export type TipoEmail = 'XML' | 'AVISO' | 'TRIER';
 
@@ -62,9 +68,21 @@ export class FiscalConfiguracao {
   @Column({ name: 'anexar_danfe', type: 'boolean', default: true })
   anexarDanfe!: boolean;
 
-  /** Acima disso o e-mail leva um link privado em vez dos anexos. */
+  /** Acima disso o e-mail leva um link privado em vez dos anexos (e, em lote, os XML se dividem em mais de um e-mail). */
   @Column({ name: 'limite_anexos_mb', type: 'int', default: 15 })
   limiteAnexosMb!: number;
+
+  /** Envio dos XML à gestão: um e-mail por nota (IMEDIATO) ou um e-mail por dia com todos (LOTE, padrão). Não afeta a consulta à SEFAZ nem o e-mail do Trier. */
+  @Column({ name: 'modo_envio_xml', type: 'varchar', length: 10, default: 'LOTE' })
+  modoEnvioXml!: ModoEnvioXml;
+
+  /** Hora do envio em lote, "HH:MM" no fuso de Recife (padrão 06:30). */
+  @Column({ name: 'horario_envio_lote', type: 'varchar', length: 5, default: '06:30' })
+  horarioEnvioLote!: string;
+
+  /** Quando o último lote AGENDADO rodou (mesmo sem documentos): evita rodar duas vezes no mesmo horário. O envio manual não mexe nisto. */
+  @Column({ name: 'ultimo_lote_em', type: 'timestamptz', nullable: true })
+  ultimoLoteEm!: Date | null;
 
   /** Caixa de e-mail que o Trier lê para importar as NF-e de entrada: recebe SÓ o XML, um por e-mail. Vazio = não envia. */
   @Column({ name: 'email_trier', type: 'varchar', length: 160, nullable: true })
@@ -219,6 +237,10 @@ export class FiscalNota {
   @Column({ type: 'varchar', length: 20, default: 'SEM_MANIFESTACAO' })
   manifestacao!: SituacaoManifestacao;
 
+  /** Quem entregou o XML. Só 'SEFAZ' entra no envio em lote: 'FORNECEDOR'/'AMBOS' (integração futura com a caixa de entrada) já chegaram por e-mail. */
+  @Column({ type: 'varchar', length: 12, default: 'SEFAZ' })
+  origem!: OrigemNota;
+
   /** Ainda não vista por ninguém da gestão. */
   @Column({ type: 'boolean', default: false })
   lida!: boolean;
@@ -331,6 +353,10 @@ export class FiscalConsulta {
   @Column({ type: 'int', default: 0 })
   cancelamentos!: number;
 
+  /** Documentos que a SEFAZ entregou de novo (a nota já estava guardada): não foram cadastrados nem enviados outra vez. */
+  @Column({ type: 'int', default: 0 })
+  duplicados!: number;
+
   @Column({ type: 'boolean', default: true })
   sucesso!: boolean;
 
@@ -385,11 +411,95 @@ export class FiscalEmail {
   @Column({ type: 'text', nullable: true })
   erro!: string | null;
 
+  /** O último e-mail (registro em `fiscal_envios_lote`) em que este documento foi (ou tentou ir). */
+  @Column({ name: 'lote_id', type: 'uuid', nullable: true })
+  loteId!: string | null;
+
+  /** Quando foi reservado para envio: uma reserva velha demais indica um envio interrompido (ver FiscalEnvioXmlService). */
+  @Column({ name: 'reservado_em', type: 'timestamptz', nullable: true })
+  reservadoEm!: Date | null;
+
   @CreateDateColumn({ name: 'criado_em' })
   criadoEm!: Date;
 
   @UpdateDateColumn({ name: 'atualizado_em' })
   atualizadoEm!: Date;
+}
+
+export interface ItemEnvioLote {
+  emailId: string;
+  notaId: string;
+  chave: string;
+  numero: string | null;
+  emitenteNome: string | null;
+  valorTotal: number | null;
+  tipo: TipoEmail;
+  /** ANEXADO = XML em anexo; LINK = grande demais, só o link; RESUMO = só avisado (sem XML ainda). */
+  resultado: 'ANEXADO' | 'LINK' | 'RESUMO';
+}
+
+/**
+ * Histórico dos e-mails de XML enviados (ou tentados) à gestão: uma linha por mensagem. Uma execução que se divide por tamanho
+ * gera várias linhas com o mesmo `execucaoId`. É o registro de cada tentativa e do seu resultado; o estado de cada documento fica
+ * em `fiscal_emails`.
+ */
+@Entity('fiscal_envios_lote')
+@Index(['organizacaoId', 'iniciadoEm'])
+@Index(['organizacaoId', 'execucaoId'])
+export class FiscalEnvioLote {
+  @PrimaryGeneratedColumn('uuid')
+  id!: string;
+
+  @ManyToOne(() => Organizacao, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'organizacao_id' })
+  organizacao!: Organizacao;
+
+  @Column({ name: 'organizacao_id' })
+  organizacaoId!: string;
+
+  @Column({ name: 'execucao_id', type: 'uuid' })
+  execucaoId!: string;
+
+  @Column({ type: 'varchar', length: 12 })
+  origem!: OrigemEnvioLote;
+
+  /** Modo de envio que estava configurado na hora. */
+  @Column({ type: 'varchar', length: 10 })
+  modo!: ModoEnvioXml;
+
+  @Column({ type: 'int', default: 1 })
+  parte!: number;
+
+  @Column({ type: 'int', default: 1 })
+  partes!: number;
+
+  @Column({ type: 'varchar', length: 10 })
+  situacao!: 'ENVIADO' | 'FALHOU';
+
+  @Column({ type: 'jsonb', default: () => `'[]'` })
+  destinatarios!: string[];
+
+  @Column({ type: 'varchar', length: 300 })
+  assunto!: string;
+
+  /** Quantos XML foram ANEXADOS neste e-mail. */
+  @Column({ type: 'int', default: 0 })
+  quantidade!: number;
+
+  @Column({ name: 'tamanho_bytes', type: 'int', default: 0 })
+  tamanhoBytes!: number;
+
+  @Column({ type: 'jsonb', default: () => `'[]'` })
+  itens!: ItemEnvioLote[];
+
+  @Column({ type: 'text', nullable: true })
+  erro!: string | null;
+
+  @Column({ name: 'iniciado_em', type: 'timestamptz' })
+  iniciadoEm!: Date;
+
+  @Column({ name: 'concluido_em', type: 'timestamptz', nullable: true })
+  concluidoEm!: Date | null;
 }
 
 export type TipoManifestacaoNota = 'CIENCIA' | 'CONFIRMACAO' | 'DESCONHECIMENTO' | 'NAO_REALIZADA';

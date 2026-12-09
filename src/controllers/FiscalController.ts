@@ -1,6 +1,8 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/authMiddleware';
-import { atualizarNotaFiscalSchema, enviarCertificadoSchema, listarNotasFiscaisSchema, manifestarNotaSchema, salvarConfiguracaoFiscalSchema } from '../dtos/fiscal.dto';
+import { atualizarNotaFiscalSchema, enviarCertificadoSchema, listarNotasFiscaisSchema, manifestarNotaSchema, salvarConfiguracaoFiscalSchema, salvarEnvioXmlSchema } from '../dtos/fiscal.dto';
+import { AppError } from '../utils/AppError';
+import { FiscalEnvioXmlService } from '../services/FiscalEnvioXmlService';
 import { autorDe, FiscalConfigService } from '../services/FiscalConfigService';
 import { FiscalDistribuicaoService } from '../services/FiscalDistribuicaoService';
 import { FiscalEmailService } from '../services/FiscalEmailService';
@@ -26,6 +28,12 @@ export class FiscalController {
   static async salvarConfiguracao(req: AuthenticatedRequest, res: Response) {
     const dados = salvarConfiguracaoFiscalSchema.parse(req.body);
     res.status(200).json(await FiscalConfigService.salvar(org(req), dados, await autorDe(req.usuario!.id)));
+  }
+
+  /** Modo de envio dos XML (imediato ou em lote), horário do lote e destinatários. Só ADMIN (ver as rotas). */
+  static async salvarEnvioXml(req: AuthenticatedRequest, res: Response) {
+    const dados = salvarEnvioXmlSchema.parse(req.body);
+    res.status(200).json(await FiscalConfigService.salvarEnvioXml(org(req), dados, await autorDe(req.usuario!.id)));
   }
 
   static async statusCertificado(req: AuthenticatedRequest, res: Response) {
@@ -112,6 +120,21 @@ export class FiscalController {
     await FiscalEmailService.solicitarEnvioTrier(org(req), String(req.params.id));
     const fila = await FiscalEmailService.processarFila(org(req)).catch(() => undefined);
     res.status(202).json({ fila });
+  }
+
+  /** "Enviar XML agora": reúne todos os XML pendentes em um e-mail só. Não mexe no horário do próximo lote automático. */
+  static async enviarXmlAgora(req: AuthenticatedRequest, res: Response) {
+    const resultado = await FiscalEnvioXmlService.executar(org(req), 'MANUAL');
+    if (resultado.motivo === 'EM_EXECUCAO') throw new AppError(resultado.mensagem, 409);
+    res.status(200).json(resultado);
+  }
+
+  static async listarEnvios(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await FiscalEnvioXmlService.listarEnvios(org(req)));
+  }
+
+  static async obterEnvio(req: AuthenticatedRequest, res: Response) {
+    res.status(200).json(await FiscalEnvioXmlService.obterEnvio(org(req), String(req.params.id)));
   }
 
   static async reenviarFalhos(req: AuthenticatedRequest, res: Response) {

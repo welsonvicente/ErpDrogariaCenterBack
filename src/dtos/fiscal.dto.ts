@@ -50,6 +50,14 @@ export const salvarConfiguracaoFiscalSchema = z
   });
 export type SalvarConfiguracaoFiscalDTO = z.infer<typeof salvarConfiguracaoFiscalSchema>;
 
+/** Envio dos XML à gestão: modo, horário do lote (HH:MM, Recife) e, se vier, a lista de destinatários. Só ADMIN altera. */
+export const salvarEnvioXmlSchema = z.object({
+  modoEnvioXml: z.enum(['IMEDIATO', 'LOTE'], { errorMap: () => ({ message: 'Modo de envio inválido (IMEDIATO ou LOTE).' }) }),
+  horarioEnvioLote: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Horário inválido: use HH:MM, de 00:00 a 23:59.'),
+  emailsDestino: z.array(z.string().trim().toLowerCase().email('E-mail inválido.')).max(10, 'Use no máximo 10 destinatários.').optional(),
+});
+export type SalvarEnvioXmlDTO = z.infer<typeof salvarEnvioXmlSchema>;
+
 /** O arquivo vai em base64 dentro do JSON (um .pfx tem poucos KB). */
 export const enviarCertificadoSchema = z.object({
   arquivoBase64: z.string().min(100, 'Envie o arquivo do certificado.').max(400_000, 'Arquivo grande demais para um certificado A1.'),

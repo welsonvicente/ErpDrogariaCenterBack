@@ -20,6 +20,7 @@ router.get('/diagnostico', asyncHandler(FiscalController.diagnostico));
 
 router.get('/configuracao', asyncHandler(FiscalController.obterConfiguracao));
 router.put('/configuracao', requireAdmin, asyncHandler(FiscalController.salvarConfiguracao));
+router.put('/configuracao/envio-xml', requireAdmin, asyncHandler(FiscalController.salvarEnvioXml));
 
 router.get('/certificado', asyncHandler(FiscalController.statusCertificado));
 router.put('/certificado', requireAdmin, asyncHandler(FiscalController.enviarCertificado));
@@ -41,6 +42,9 @@ router.post('/notas/:id/reenviar-email', asyncHandler(FiscalController.reenviarE
 router.get('/fornecedores', asyncHandler(FiscalController.fornecedores));
 
 router.get('/emails', asyncHandler(FiscalController.emails));
+router.post('/envios/enviar-agora', asyncHandler(FiscalController.enviarXmlAgora));
+router.get('/envios', asyncHandler(FiscalController.listarEnvios));
+router.get('/envios/:id', asyncHandler(FiscalController.obterEnvio));
 router.post('/emails/reenviar-falhos', asyncHandler(FiscalController.reenviarFalhos));
 
 export default router;

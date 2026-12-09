@@ -1,9 +1,10 @@
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import { EntityManager, In } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { env } from '../config/env';
 import { logger } from '../config/logger';
-import { FiscalConfiguracao, FiscalEmail, FiscalNota, TipoEmail } from '../models/Fiscal';
+import { FiscalConfiguracao, FiscalEmail, FiscalEnvioLote, FiscalNota, OrigemEnvioLote, TipoEmail } from '../models/Fiscal';
 import { Organizacao } from '../models/Organizacao';
 import { AppError } from '../utils/AppError';
 import { gerarDanfeSimplificado } from '../utils/fiscal/danfe';
@@ -21,10 +22,15 @@ export type EnviadorEmail = (mensagem: MensagemFiscal) => Promise<void>;
 
 export const MAX_TENTATIVAS_EMAIL = 5;
 const LIMITE_POR_RODADA = 20;
+/** Uma reserva (PROCESSANDO) mais velha que isto é um envio interrompido (servidor reiniciado no meio, por exemplo). */
+export const MINUTOS_RESERVA_VELHA = 30;
 
-const moeda = (v: number | null) => (v === null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
-const dataBr = (d: Date | null) => (d ? d.toLocaleDateString('pt-BR', { timeZone: 'America/Recife' }) : '—');
-const escapar = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Espera antes da próxima tentativa automática: 15, 30, 60, 120 e 240 minutos (nunca mais que isso). */
+export const esperaDaTentativa = (tentativas: number) => Math.min(15 * 2 ** (tentativas - 1), 240) * 60_000;
+
+export const moeda = (v: number | null) => (v === null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+export const dataBr = (d: Date | null) => (d ? d.toLocaleDateString('pt-BR', { timeZone: 'America/Recife' }) : '—');
+export const escapar = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** Começo (00:00 em Recife) do dia a partir do qual as rotinas automáticas valem; null = sem trava. */
 export function inicioDasRotinasAutomaticas(config: Pick<FiscalConfiguracao, 'automaticoAPartirDe'>): Date | null {
@@ -43,7 +49,7 @@ export function smtpConfigurado() {
 }
 
 /** Nunca guardamos/mostramos senha ou usuário do SMTP em erro: devolve só um texto curto e seguro. */
-function mensagemSegura(erro: unknown): string {
+export function mensagemSegura(erro: unknown): string {
   const texto = erro instanceof Error ? erro.message : 'falha desconhecida';
   return texto.replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -120,6 +126,40 @@ export class FiscalEmailService {
     return r.affected ?? 0;
   }
 
+  /**
+   * O que ainda não saiu e deixou de fazer sentido é DISPENSADO (não é "enviado": nunca foi mandado):
+   *  - aviso de resumo cuja nota já tem o XML completo (o e-mail do XML o substitui; evita dois e-mails da mesma NF-e);
+   *  - e-mail de XML/aviso de nota que não veio da SEFAZ (já chegou direto do fornecedor: integração futura).
+   */
+  static async dispensarAvisosSuperados(organizacaoId: string): Promise<number> {
+    const [, afetados] = (await AppDataSource.query(
+      `UPDATE fiscal_emails e SET situacao = 'DISPENSADO', erro = NULL, proxima_tentativa_em = NULL, atualizado_em = now()
+         FROM fiscal_notas n
+        WHERE n.id = e.nota_id AND e.organizacao_id = $1 AND e.situacao IN ('PENDENTE', 'FALHOU')
+          AND ((e.tipo = 'AVISO' AND n.tipo_documento = 'COMPLETA') OR (e.tipo IN ('XML', 'AVISO') AND n.origem <> 'SEFAZ'))`,
+      [organizacaoId],
+    )) as [unknown, number];
+    return afetados ?? 0;
+  }
+
+  /**
+   * Uma reserva velha (PROCESSANDO) é um envio que foi interrompido: não dá para saber se o e-mail saiu. Em vez de ficar
+   * travado para sempre (ou reenviar sozinho e arriscar duplicar), vira FALHOU SEM nova tentativa automática: a gestão confere a
+   * caixa de entrada e decide reenviar.
+   */
+  static async recuperarReservasAntigas(organizacaoId: string, agora = new Date()): Promise<number> {
+    const limite = new Date(agora.getTime() - MINUTOS_RESERVA_VELHA * 60_000);
+    const r = await AppDataSource.getRepository(FiscalEmail)
+      .createQueryBuilder()
+      .update(FiscalEmail)
+      .set({ situacao: 'FALHOU', proximaTentativaEm: null, reservadoEm: null, erro: 'Envio interrompido (o servidor reiniciou ou houve um erro inesperado). Confira a caixa de entrada antes de reenviar.' })
+      .where('organizacao_id = :organizacaoId', { organizacaoId })
+      .andWhere(`situacao = 'PROCESSANDO'`)
+      .andWhere('(reservado_em IS NULL OR reservado_em < :limite)', { limite })
+      .execute();
+    return r.affected ?? 0;
+  }
+
   /** Esvazia a fila: pendentes, reenvios pedidos e falhas cuja hora de tentar de novo já chegou. */
   static async processarFila(organizacaoId: string, agora = new Date()): Promise<{ enviados: number; falhas: number; aguardandoSmtp: boolean }> {
     const resultado = { enviados: 0, falhas: 0, aguardandoSmtp: false };
@@ -129,30 +169,42 @@ export class FiscalEmailService {
       return resultado;
     }
     const repo = AppDataSource.getRepository(FiscalEmail);
-    const candidatos = await repo
+    const config = await AppDataSource.getRepository(FiscalConfiguracao).findOne({ where: { organizacaoId } });
+    if (!config) return resultado;
+    await this.recuperarReservasAntigas(organizacaoId, agora);
+    await this.dispensarAvisosSuperados(organizacaoId);
+
+    // No modo em LOTE, o XML e o aviso de resumo da gestão esperam o horário do lote (FiscalEnvioXmlService); só o que alguém
+    // pediu para reenviar agora (REENVIO_SOLICITADO) e o e-mail do Trier seguem na hora.
+    const emLote = config.modoEnvioXml === 'LOTE';
+    const consulta = repo
       .createQueryBuilder('e')
       .where('e.organizacao_id = :organizacaoId', { organizacaoId })
-      .andWhere(`(e.situacao IN ('PENDENTE','REENVIO_SOLICITADO') OR (e.situacao = 'FALHOU' AND e.proxima_tentativa_em IS NOT NULL AND e.proxima_tentativa_em <= :agora))`, { agora })
-      .orderBy('e.criado_em', 'ASC')
-      .limit(LIMITE_POR_RODADA)
-      .getMany();
+      .andWhere(`(e.situacao IN ('PENDENTE','REENVIO_SOLICITADO') OR (e.situacao = 'FALHOU' AND e.proxima_tentativa_em IS NOT NULL AND e.proxima_tentativa_em <= :agora))`, { agora });
+    if (emLote) consulta.andWhere(`NOT (e.tipo IN ('XML','AVISO') AND e.situacao <> 'REENVIO_SOLICITADO')`);
+    const candidatos = await consulta.orderBy('e.criado_em', 'ASC').limit(LIMITE_POR_RODADA).getMany();
     if (candidatos.length === 0) return resultado;
 
-    const config = await AppDataSource.getRepository(FiscalConfiguracao).findOneOrFail({ where: { organizacaoId } });
     for (const email of candidatos) {
       // "Reserva" o item: duas rodadas ao mesmo tempo não mandam o mesmo e-mail duas vezes.
-      const reservado = await repo.update({ id: email.id, situacao: email.situacao }, { situacao: 'PROCESSANDO' });
+      const reservado = await repo.update({ id: email.id, situacao: email.situacao }, { situacao: 'PROCESSANDO', reservadoEm: agora });
       if (!reservado.affected) continue;
+      const origem: OrigemEnvioLote = email.situacao === 'REENVIO_SOLICITADO' ? 'MANUAL' : 'IMEDIATO';
+      const iniciadoEm = new Date();
+      let nota: FiscalNota | null = null;
+      let montada: { mensagem: MensagemFiscal; porLink: boolean } | null = null;
       try {
-        const nota = await AppDataSource.getRepository(FiscalNota).findOneOrFail({ where: { id: email.notaId } });
-        const { mensagem, porLink } = await this.montarMensagem(config, nota, email);
-        await this.enviar(mensagem);
-        await repo.update({ id: email.id }, { situacao: 'ENVIADO', enviadoEm: new Date(), tentativas: email.tentativas + 1, erro: null, proximaTentativaEm: null, porLink });
+        nota = await AppDataSource.getRepository(FiscalNota).findOneOrFail({ where: { id: email.notaId } });
+        montada = await this.montarMensagem(config, nota, email);
+        await this.enviar(montada.mensagem);
+        const loteId = await this.registrarEnvioIndividual(config, email, nota, montada, origem, iniciadoEm, null);
+        await repo.update({ id: email.id }, { situacao: 'ENVIADO', enviadoEm: new Date(), tentativas: email.tentativas + 1, erro: null, proximaTentativaEm: null, porLink: montada.porLink, reservadoEm: null, ...(loteId ? { loteId } : {}) });
         resultado.enviados += 1;
       } catch (erro) {
         const tentativas = email.tentativas + 1;
-        const proxima = tentativas >= MAX_TENTATIVAS_EMAIL ? null : new Date(agora.getTime() + Math.min(15 * 2 ** (tentativas - 1), 240) * 60_000);
-        await repo.update({ id: email.id }, { situacao: 'FALHOU', tentativas, erro: mensagemSegura(erro), proximaTentativaEm: proxima });
+        const proxima = tentativas >= MAX_TENTATIVAS_EMAIL ? null : new Date(agora.getTime() + esperaDaTentativa(tentativas));
+        const loteId = await this.registrarEnvioIndividual(config, email, nota, montada, origem, iniciadoEm, mensagemSegura(erro));
+        await repo.update({ id: email.id }, { situacao: 'FALHOU', tentativas, erro: mensagemSegura(erro), proximaTentativaEm: proxima, reservadoEm: null, ...(loteId ? { loteId } : {}) });
         logger.warn('Monitor Fiscal: falha ao enviar e-mail', { emailId: email.id, tentativas, mensagem: mensagemSegura(erro) });
         resultado.falhas += 1;
       }
@@ -160,7 +212,61 @@ export class FiscalEmailService {
     return resultado;
   }
 
-  private static async enviar(mensagem: MensagemFiscal) {
+  /**
+   * Registra no histórico (fiscal_envios_lote) o e-mail individual de uma nota (modo imediato ou reenvio pedido). O e-mail do
+   * Trier não entra: é outro fluxo. Nunca lança: o histórico não pode impedir (nem desfazer) um envio.
+   */
+  private static async registrarEnvioIndividual(
+    config: FiscalConfiguracao,
+    email: FiscalEmail,
+    nota: FiscalNota | null,
+    montada: { mensagem: MensagemFiscal; porLink: boolean } | null,
+    origem: OrigemEnvioLote,
+    iniciadoEm: Date,
+    erro: string | null,
+  ): Promise<string | null> {
+    if (email.tipo === 'TRIER') return null;
+    try {
+      const anexos = montada?.mensagem.attachments.filter((a) => a.filename.endsWith('.xml')) ?? [];
+      const registro = await AppDataSource.getRepository(FiscalEnvioLote).save(
+        AppDataSource.getRepository(FiscalEnvioLote).create({
+          organizacaoId: config.organizacaoId,
+          execucaoId: crypto.randomUUID(),
+          origem,
+          modo: config.modoEnvioXml,
+          parte: 1,
+          partes: 1,
+          situacao: erro ? 'FALHOU' : 'ENVIADO',
+          destinatarios: email.destinatarios,
+          assunto: (montada?.mensagem.subject ?? `NF-e ${nota?.numero ?? ''}`).slice(0, 300),
+          quantidade: erro ? 0 : anexos.length,
+          tamanhoBytes: erro ? 0 : (montada?.mensagem.attachments ?? []).reduce((soma, a) => soma + a.content.length, 0),
+          itens: [
+            {
+              emailId: email.id,
+              notaId: email.notaId,
+              chave: nota?.chave ?? '',
+              numero: nota?.numero ?? null,
+              emitenteNome: nota?.emitenteNome ?? null,
+              valorTotal: nota?.valorTotal ?? null,
+              tipo: email.tipo,
+              resultado: email.tipo === 'AVISO' ? 'RESUMO' : montada?.porLink ? 'LINK' : 'ANEXADO',
+            },
+          ],
+          erro,
+          iniciadoEm,
+          concluidoEm: new Date(),
+        }),
+      );
+      return registro.id;
+    } catch (falha) {
+      logger.warn('Monitor Fiscal: não consegui registrar o envio no histórico', { emailId: email.id, mensagem: mensagemSegura(falha) });
+      return null;
+    }
+  }
+
+  /** O envio de verdade (SMTP). Os testes trocam por um enviador falso (`enviador`). */
+  static async enviar(mensagem: MensagemFiscal) {
     if (this.enviador) return this.enviador(mensagem);
     const transporte = nodemailer.createTransport({
       host: env.smtp.host!,

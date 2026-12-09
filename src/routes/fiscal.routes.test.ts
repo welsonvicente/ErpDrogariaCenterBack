@@ -54,6 +54,9 @@ describe('/api/fiscal (Monitor Fiscal)', () => {
       .set(auth(ctx.tokenAdmin))
       .send({ ...atual, consultaAtiva: true, emailsDestino: ['compras@drogariacenter.com.br'], ...configExtra });
     expect(res.status).toBe(200);
+    // Esta suíte testa a fila individual (um e-mail por nota, na hora); o envio em lote tem a suíte própria
+    // (fiscalEnvioXml.routes.test.ts). O padrão de produção é LOTE.
+    await AppDataSource.getRepository(FiscalConfiguracao).update({ organizacaoId: ctx.org.id }, { modoEnvioXml: 'IMEDIATO' });
     return ctx;
   }
   const usarSefaz = (respostas: Parameters<typeof sefazFalsa>[0]) => {

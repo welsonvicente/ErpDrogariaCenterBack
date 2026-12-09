@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { createApp } from '../app';
 import { AppDataSource } from '../config/data-source';
-import { FiscalEmail, FiscalNota } from '../models/Fiscal';
+import { FiscalConfiguracao, FiscalEmail, FiscalNota } from '../models/Fiscal';
 import { FiscalDistribuicaoService } from '../services/FiscalDistribuicaoService';
 import { FiscalEmailService } from '../services/FiscalEmailService';
 import { resetDb } from '../tests/helpers/db';
@@ -36,6 +36,8 @@ describe('Monitor Fiscal — e-mail do Trier (só o XML)', () => {
     const atual = (await request(app).get('/api/fiscal/configuracao').set(auth(token))).body;
     const res = await request(app).put('/api/fiscal/configuracao').set(auth(token)).send({ ...atual, consultaAtiva: true, emailsDestino: ['compras@drogariacenter.com.br'], emailTrier: TRIER, automaticoAPartirDe: '2026-12-01', ...extra });
     expect(res.status).toBe(200);
+    // Esta suíte testa o e-mail do Trier junto com a fila individual da gestão; o envio em lote tem suíte própria.
+    await AppDataSource.getRepository(FiscalConfiguracao).update({ organizacaoId: org.id }, { modoEnvioXml: 'IMEDIATO' });
     return { org, token, config: res.body };
   }
   const consultar = async (orgId: string, docs: Parameters<typeof respostaSoap>[4], minutos = 0) => {

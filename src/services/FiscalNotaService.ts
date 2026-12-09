@@ -2,12 +2,13 @@ import { Brackets } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { env } from '../config/env';
 import { AtualizarNotaFiscalDTO, ListarNotasFiscaisDTO } from '../dtos/fiscal.dto';
-import { FiscalConfiguracao, FiscalConsulta, FiscalEmail, FiscalEvento, FiscalNota } from '../models/Fiscal';
+import { FiscalConfiguracao, FiscalConsulta, FiscalEmail, FiscalEnvioLote, FiscalEvento, FiscalNota } from '../models/Fiscal';
 import { AppError } from '../utils/AppError';
 import { gerarDanfeSimplificado } from '../utils/fiscal/danfe';
 import { interpretarDocumento, NfeCompleta } from '../utils/fiscal/nfe';
 import { FiscalConfigService } from './FiscalConfigService';
 import { FiscalDistribuicaoService } from './FiscalDistribuicaoService';
+import { FiscalEnvioXmlService } from './FiscalEnvioXmlService';
 import { FiscalManifestacaoService } from './FiscalManifestacaoService';
 import { smtpConfigurado } from './FiscalEmailService';
 
@@ -173,9 +174,33 @@ export class FiscalNotaService {
       .addSelect(`COUNT(*) FILTER (WHERE n.situacao = 'CANCELADA' AND n.cancelada_em >= :mes)::int`, 'canceladasMes')
       .addSelect(`COUNT(*) FILTER (WHERE n.tipo_documento = 'RESUMO' AND n.situacao = 'AUTORIZADA')::int`, 'semXml')
       .addSelect(`COUNT(*) FILTER (WHERE n.lida = false)::int`, 'naoLidas')
+      .addSelect(`COUNT(*) FILTER (WHERE n.tipo_documento = 'COMPLETA')::int`, 'xmlArmazenados')
       .where('n.organizacao_id = :organizacaoId', { organizacaoId })
       .setParameters({ mes })
-      .getRawOne<{ notasMes: number; valorMes: number; canceladasMes: number; semXml: number; naoLidas: number }>();
+      .getRawOne<{ notasMes: number; valorMes: number; canceladasMes: number; semXml: number; naoLidas: number; xmlArmazenados: number }>();
+    // Central de envios de XML: só os e-mails de XML (o aviso de resumo e o e-mail do Trier têm outro papel).
+    const xml = await AppDataSource.getRepository(FiscalEmail)
+      .createQueryBuilder('e')
+      .select(`COUNT(*) FILTER (WHERE e.situacao IN ('PENDENTE','PROCESSANDO','REENVIO_SOLICITADO','FALHOU'))::int`, 'pendentes')
+      .addSelect(`COUNT(*) FILTER (WHERE e.situacao = 'FALHOU')::int`, 'falhos')
+      .addSelect(`COUNT(*) FILTER (WHERE e.situacao = 'ENVIADO' AND e.enviado_em >= :hoje)::int`, 'enviadosHoje')
+      .where('e.organizacao_id = :organizacaoId', { organizacaoId })
+      .andWhere(`e.tipo = 'XML'`)
+      .setParameters({ hoje })
+      .getRawOne<{ pendentes: number; falhos: number; enviadosHoje: number }>();
+    const duplicados = await AppDataSource.getRepository(FiscalConsulta)
+      .createQueryBuilder('c')
+      .select(`COALESCE(SUM(c.duplicados) FILTER (WHERE c.iniciada_em >= :hoje), 0)::int`, 'hoje')
+      .addSelect('COALESCE(SUM(c.duplicados), 0)::int', 'total')
+      .where('c.organizacao_id = :organizacaoId', { organizacaoId })
+      .setParameters({ hoje })
+      .getRawOne<{ hoje: number; total: number }>();
+    const ultimoEnvio = await AppDataSource.getRepository(FiscalEnvioLote)
+      .createQueryBuilder('l')
+      .select('MAX(l.concluido_em)', 'ultimo')
+      .where('l.organizacao_id = :organizacaoId', { organizacaoId })
+      .andWhere(`l.situacao = 'ENVIADO'`)
+      .getRawOne<{ ultimo: Date | null }>();
     const emailsPorSituacao = await AppDataSource.getRepository(FiscalEmail)
       .createQueryBuilder('e')
       .select('e.situacao', 'situacao')
@@ -251,6 +276,17 @@ export class FiscalNotaService {
       emailsPendentes: email('PENDENTE') + email('REENVIO_SOLICITADO') + email('PROCESSANDO'),
       emailsEnviados: email('ENVIADO'),
       emailsFalhos: email('FALHOU'),
+      // ---- Central de envios de XML
+      modoEnvioXml: config.modoEnvioXml,
+      horarioEnvioLote: config.horarioEnvioLote,
+      proximoEnvioEm: FiscalEnvioXmlService.proximoEnvio(config, agora),
+      ultimoEnvioEm: ultimoEnvio?.ultimo ?? null,
+      xmlArmazenados: totais?.xmlArmazenados ?? 0,
+      xmlPendentes: xml?.pendentes ?? 0,
+      xmlEnviadosHoje: xml?.enviadosHoje ?? 0,
+      xmlFalhos: xml?.falhos ?? 0,
+      xmlDuplicadosHoje: duplicados?.hoje ?? 0,
+      xmlDuplicadosTotal: duplicados?.total ?? 0,
     };
   }
 
@@ -289,6 +325,7 @@ function emailPublico(e: FiscalEmail) {
     enviadoEm: e.enviadoEm,
     porLink: e.porLink,
     erro: e.erro,
+    loteId: e.loteId,
     criadoEm: e.criadoEm,
   };
 }

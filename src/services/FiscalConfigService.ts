@@ -1,6 +1,6 @@
 import { AppDataSource } from '../config/data-source';
 import { env } from '../config/env';
-import { SalvarConfiguracaoFiscalDTO } from '../dtos/fiscal.dto';
+import { SalvarConfiguracaoFiscalDTO, SalvarEnvioXmlDTO } from '../dtos/fiscal.dto';
 import { FiscalCertificado, FiscalConfiguracao } from '../models/Fiscal';
 import { Usuario } from '../models/Usuario';
 import { AppError } from '../utils/AppError';
@@ -58,6 +58,9 @@ export class FiscalConfigService {
       avisarResumo: config.avisarResumo,
       anexarDanfe: config.anexarDanfe,
       limiteAnexosMb: config.limiteAnexosMb,
+      modoEnvioXml: config.modoEnvioXml,
+      horarioEnvioLote: config.horarioEnvioLote,
+      ultimoLoteEm: config.ultimoLoteEm,
       cienciaAutomatica: config.cienciaAutomatica,
       ultNsu: config.ultNsu,
       maxNsu: config.maxNsu,
@@ -101,6 +104,26 @@ export class FiscalConfigService {
       autor,
       'fiscal.configuracao_alterada',
       `Monitor Fiscal: consulta ${dados.consultaAtiva ? 'ligada' : 'desligada'}, ciência automática ${dados.cienciaAutomatica ?? config.cienciaAutomatica ? 'ligada' : 'desligada'}, ambiente ${dados.ambiente === 1 ? 'produção' : 'homologação'}, intervalo ${dados.intervaloMinutos} min.`,
+    );
+    return this.obter(organizacaoId);
+  }
+
+  /**
+   * Envio dos XML: só o modo, o horário do lote e os destinatários. Não mexe na consulta à SEFAZ (NSU, intervalo) nem no e-mail
+   * do Trier. Trocar o horário nunca reenvia o que já foi enviado: o lote só reúne o que continua pendente.
+   */
+  static async salvarEnvioXml(organizacaoId: string, dados: SalvarEnvioXmlDTO, autor: AutorFiscal) {
+    const config = await this.obterOuCriar(organizacaoId);
+    const antes = `${config.modoEnvioXml} ${config.horarioEnvioLote}`;
+    config.modoEnvioXml = dados.modoEnvioXml;
+    config.horarioEnvioLote = dados.horarioEnvioLote;
+    if (dados.emailsDestino) config.emailsDestino = dados.emailsDestino;
+    await configs().save(config);
+    await AuditoriaService.registrar(
+      organizacaoId,
+      autor,
+      'fiscal.envio_xml_alterado',
+      `Monitor Fiscal: envio de XML ${dados.modoEnvioXml === 'LOTE' ? `em lote às ${dados.horarioEnvioLote}` : 'imediato'} (antes: ${antes}).`,
     );
     return this.obter(organizacaoId);
   }
