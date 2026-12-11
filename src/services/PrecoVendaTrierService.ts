@@ -26,10 +26,8 @@ export interface ProdutoPrecoVenda {
 export interface ListaPrecoVenda {
   geradaEm: string;
   diasVendas: number;
-  /** Itens com saldo em estoque (os que existem na loja hoje). */
+  /** Só entram produtos com saldo em estoque: o que está zerado não é precificado. */
   comEstoque: number;
-  /** Itens sem saldo que venderam no período (continuam sendo precificados). */
-  soVendidos: number;
   produtos: ProdutoPrecoVenda[];
 }
 
@@ -125,16 +123,13 @@ export class PrecoVendaTrierService {
       quantidades = lidas.quantidades;
     }
 
-    const codigos = new Set<number>(estoques.keys());
-    if (quantidades) for (const [codigo, qtd] of quantidades) if (qtd > 0) codigos.add(codigo);
-    const cadastro = await EstoqueTrierService.lerCadastro(cliente, [...codigos], etapa, 68, 28);
+    const cadastro = await EstoqueTrierService.lerCadastro(cliente, [...estoques.keys()], etapa, 68, 28);
 
     etapa('Montando a lista', 97);
     const produtos: ProdutoPrecoVenda[] = [];
-    let comEstoque = 0;
     for (const [codigo, p] of cadastro) {
       const saldo = numero(estoques.get(codigo)?.quantidadeEstoque) ?? 0;
-      if (saldo > 0) comEstoque++;
+      if (saldo <= 0) continue;
       produtos.push({
         codigo: String(codigo),
         ean: p.codigoBarras ? String(p.codigoBarras) : '',
@@ -147,8 +142,8 @@ export class PrecoVendaTrierService {
         vendas: quantidades ? (quantidades.get(codigo) ?? 0) : null,
       });
     }
-    if (produtos.length === 0) throw new AppError('O Trier não devolveu nenhum produto com estoque ou venda. Nada foi carregado.', 422);
+    if (produtos.length === 0) throw new AppError('O Trier não devolveu nenhum produto com estoque. Nada foi carregado.', 422);
     produtos.sort((a, b) => a.descricao.localeCompare(b.descricao, 'pt-BR'));
-    return { geradaEm: new Date().toISOString(), diasVendas, comEstoque, soVendidos: produtos.length - comEstoque, produtos };
+    return { geradaEm: new Date().toISOString(), diasVendas, comEstoque: produtos.length, produtos };
   }
 }

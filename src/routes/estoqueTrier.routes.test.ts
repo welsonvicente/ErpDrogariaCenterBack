@@ -288,11 +288,11 @@ describe('/api/estoque/trier', () => {
       return { inicio, estado };
     };
 
-    it('traz o que tem estoque e o que só vendeu, com custo, preço atual e quantidade vendida (devolução não conta)', async () => {
+    it('traz só o que tem estoque (quem vendeu e zerou fica de fora), com custo, preço atual e quantidade vendida (devolução não conta)', async () => {
       const { token } = await contexto();
       trier.estado.produtos = [
         produto(1, { nome: 'DIPIRONA 500MG', valorCusto: 3.5, valorVenda: 6.9, nomeLaboratorio: 'EMS', nomeGrupo: 'Genéricos' }),
-        produto(2, { nome: 'SEM ESTOQUE MAS VENDEU', valorCusto: 2, valorVenda: 4 }),
+        produto(2, { nome: 'VENDEU E ZEROU O ESTOQUE', valorCusto: 2, valorVenda: 4 }),
         produto(3, { nome: 'NEM ESTOQUE NEM VENDA' }),
       ];
       trier.estado.estoques = [estoque(1, { quantidadeEstoque: 8 })];
@@ -305,14 +305,13 @@ describe('/api/estoque/trier', () => {
 
       const { inicio, estado } = await buscar(token, { diasVendas: 30 });
       expect(inicio.status).toBe(202);
-      expect(estado).toMatchObject({ situacao: 'CONCLUIDA', total: 2, diasVendas: 30 });
+      expect(estado).toMatchObject({ situacao: 'CONCLUIDA', total: 1, diasVendas: 30 });
 
       const res = await request(app).get('/api/estoque/trier/preco-venda/lista').set(auth(token));
       expect(res.status).toBe(200);
-      expect(res.body).toMatchObject({ diasVendas: 30, comEstoque: 1, soVendidos: 1 });
+      expect(res.body).toMatchObject({ diasVendas: 30, comEstoque: 1 });
       expect(res.body.produtos).toEqual([
         { codigo: '1', ean: '7890000000001', descricao: 'DIPIRONA 500MG', grupo: 'Genéricos', fabricante: 'EMS', custo: 3.5, preco: 6.9, estoque: 8, vendas: 7 },
-        expect.objectContaining({ codigo: '2', descricao: 'SEM ESTOQUE MAS VENDEU', custo: 2, preco: 4, estoque: 0, vendas: 2 }),
       ]);
       expect(JSON.stringify(res.body)).not.toContain(TOKEN_BOM);
     });
