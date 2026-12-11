@@ -28,3 +28,8 @@ export const testarConexaoTrierSchema = z.object({
   token: z.string().trim().max(4000).optional(),
 });
 export type TestarConexaoTrierDTO = z.infer<typeof testarConexaoTrierSchema>;
+
+/** Lista de produtos para a tela Preço de venda. diasVendas 0 = sem ler vendas. */
+export const buscarListaPrecoSchema = z.object({
+  diasVendas: z.number().int().min(0, 'Use 0 ou mais dias.').max(365, 'Use no máximo 365 dias.').default(90),
+});

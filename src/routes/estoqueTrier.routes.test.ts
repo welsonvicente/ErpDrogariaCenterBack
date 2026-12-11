@@ -276,4 +276,94 @@ describe('/api/estoque/trier', () => {
     expect(res.status).toBe(422);
     expect(res.body.message ?? res.body.error).toMatch(/Configure/);
   });
+
+  describe('lista para a tela Preço de venda', () => {
+    const buscar = async (token: string, corpo: Record<string, unknown> = {}) => {
+      const inicio = await request(app).post('/api/estoque/trier/preco-venda').set(auth(token)).send(corpo);
+      let estado = inicio.body;
+      for (let i = 0; i < 100 && estado.situacao === 'RODANDO'; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        estado = (await request(app).get('/api/estoque/trier/preco-venda').set(auth(token))).body;
+      }
+      return { inicio, estado };
+    };
+
+    it('traz o que tem estoque e o que só vendeu, com custo, preço atual e quantidade vendida (devolução não conta)', async () => {
+      const { token } = await contexto();
+      trier.estado.produtos = [
+        produto(1, { nome: 'DIPIRONA 500MG', valorCusto: 3.5, valorVenda: 6.9, nomeLaboratorio: 'EMS', nomeGrupo: 'Genéricos' }),
+        produto(2, { nome: 'SEM ESTOQUE MAS VENDEU', valorCusto: 2, valorVenda: 4 }),
+        produto(3, { nome: 'NEM ESTOQUE NEM VENDA' }),
+      ];
+      trier.estado.estoques = [estoque(1, { quantidadeEstoque: 8 })];
+      trier.estado.vendas = [
+        { dataEmissao: diasAtras(5), numeroNota: 1, itens: [{ codigoProduto: 1, quantidadeProdutos: 3 }, { codigoProduto: 2, quantidadeProdutos: 2 }] },
+        { dataEmissao: diasAtras(6), numeroNota: 2, itens: [{ codigoProduto: 1, quantidadeProdutos: 4 }] },
+        { dataEmissao: diasAtras(4), numeroNota: 3, tipoCancelamento: 'DEVOLUCAO', itens: [{ codigoProduto: 1, quantidadeProdutos: 100 }] },
+      ];
+      await salvar(token);
+
+      const { inicio, estado } = await buscar(token, { diasVendas: 30 });
+      expect(inicio.status).toBe(202);
+      expect(estado).toMatchObject({ situacao: 'CONCLUIDA', total: 2, diasVendas: 30 });
+
+      const res = await request(app).get('/api/estoque/trier/preco-venda/lista').set(auth(token));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ diasVendas: 30, comEstoque: 1, soVendidos: 1 });
+      expect(res.body.produtos).toEqual([
+        { codigo: '1', ean: '7890000000001', descricao: 'DIPIRONA 500MG', grupo: 'Genéricos', fabricante: 'EMS', custo: 3.5, preco: 6.9, estoque: 8, vendas: 7 },
+        expect.objectContaining({ codigo: '2', descricao: 'SEM ESTOQUE MAS VENDEU', custo: 2, preco: 4, estoque: 0, vendas: 2 }),
+      ]);
+      expect(JSON.stringify(res.body)).not.toContain(TOKEN_BOM);
+    });
+
+    it('sem ler vendas (0 dias) só lista o que tem estoque e não chama a API de vendas', async () => {
+      const { token } = await contexto();
+      trier.estado.produtos = [produto(1), produto(2)];
+      trier.estado.estoques = [estoque(1)];
+      await salvar(token);
+
+      const { estado } = await buscar(token, { diasVendas: 0 });
+      expect(estado.situacao).toBe('CONCLUIDA');
+      expect(trier.estado.chamadas.some((c) => c.endsWith('/venda/obter-v1'))).toBe(false);
+      const lista = (await request(app).get('/api/estoque/trier/preco-venda/lista').set(auth(token))).body;
+      expect(lista.produtos).toHaveLength(1);
+      expect(lista.produtos[0].vendas).toBeNull();
+    });
+
+    it('se o Trier não devolve venda nenhuma, falha com explicação e não deixa lista', async () => {
+      const { token } = await contexto();
+      trier.estado.produtos = [produto(1)];
+      trier.estado.estoques = [estoque(1)];
+      await salvar(token);
+
+      const { estado } = await buscar(token);
+      expect(estado.situacao).toBe('ERRO');
+      expect(estado.erro).toMatch(/nenhuma venda/);
+      expect((await request(app).get('/api/estoque/trier/preco-venda/lista').set(auth(token))).status).toBe(404);
+    });
+
+    it('token recusado pelo Trier vira erro claro; sem conexão pede configuração; só gerente acessa; não roda duas ao mesmo tempo', async () => {
+      const { token } = await contexto();
+      expect((await request(app).post('/api/estoque/trier/preco-venda').set(auth(token)).send({})).status).toBe(422);
+
+      trier.estado.produtos = [produto(1)];
+      trier.estado.estoques = [estoque(1)];
+      trier.estado.vendas = [venda(diasAtras(2), [1])];
+      await salvar(token, { token: 'errado' });
+      const { estado } = await buscar(token);
+      expect(estado.situacao).toBe('ERRO');
+      expect(estado.erro).toMatch(/recusou o token/);
+
+      await salvar(token);
+      const primeira = await request(app).post('/api/estoque/trier/preco-venda').set(auth(token)).send({});
+      expect(primeira.status).toBe(202);
+      expect((await request(app).post('/api/estoque/trier/preco-venda').set(auth(token)).send({})).status).toBe(409);
+
+      const org = await criarOrganizacao();
+      const func = await criarFuncionario(org.id);
+      expect((await request(app).get('/api/estoque/trier/preco-venda/lista').set(auth(gerarToken(func)))).status).toBe(403);
+      expect((await request(app).post('/api/estoque/trier/preco-venda').set(auth(token)).send({ diasVendas: 999 })).status).toBe(422);
+    });
+  });
 });

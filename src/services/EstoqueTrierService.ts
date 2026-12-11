@@ -12,7 +12,7 @@ import { AutorEstoque, EstoqueService } from './EstoqueService';
 const repo = () => AppDataSource.getRepository(TrierConexao);
 
 /** O que a API devolve (só os campos que usamos). Tudo opcional: a doc nem sempre garante. */
-interface ProdutoTrier {
+export interface ProdutoTrier {
   codigo?: number;
   nome?: string;
   codigoBarras?: number | null;
@@ -25,7 +25,7 @@ interface ProdutoTrier {
   quantidadeEstoque?: number | null;
   ativo?: boolean;
 }
-interface EstoqueTrier {
+export interface EstoqueTrier {
   codigoProduto?: number;
   quantidadeEstoque?: number | null;
   valorCustoMedio?: number | null;
@@ -205,6 +205,61 @@ export class EstoqueTrierService {
     await repo().update({ organizacaoId }, { ultimaSincronizacaoEm: new Date(), ultimoResultado: resultado });
   }
 
+  // ---------------------------------------------- leituras compartilhadas (Estoque parado e Preço de venda)
+
+  /** Produtos ativos com saldo > 0, por código. O cadastro tem dezenas de milhares de itens e só uns milhares com saldo: começa-se pelo estoque. */
+  static async lerEstoque(cliente: ClienteTrier, etapa: (t: string, p: number) => void): Promise<Map<number, EstoqueTrier>> {
+    etapa('Lendo o estoque', 2);
+    const estoques = await cliente.todos<EstoqueTrier>('/integracao/estoque/obter-v1', { ativo: true, quantidadeEstoqueInicial: 1 }, REGISTROS_POR_PAGINA);
+    const porCodigo = new Map<number, EstoqueTrier>();
+    for (const e of estoques) if (typeof e.codigoProduto === 'number' && (numero(e.quantidadeEstoque) ?? 0) > 0) porCodigo.set(e.codigoProduto, e);
+    return porCodigo;
+  }
+
+  /** Cadastro dos códigos pedidos (em lotes; o parâmetro `codigo` repetido é o que a API aceita). Só ativos. */
+  static async lerCadastro(cliente: ClienteTrier, codigos: number[], etapa: (t: string, p: number) => void, progressoInicial: number, faixa: number): Promise<Map<number, ProdutoTrier>> {
+    const pedidos = new Set(codigos);
+    const porCodigo = new Map<number, ProdutoTrier>();
+    for (let i = 0; i < codigos.length; i += PRODUTOS_POR_CONSULTA) {
+      etapa(`Lendo o cadastro dos produtos (${Math.min(i + PRODUTOS_POR_CONSULTA, codigos.length)} de ${codigos.length})`, progressoInicial + (faixa * i) / Math.max(1, codigos.length));
+      const lote = codigos.slice(i, i + PRODUTOS_POR_CONSULTA);
+      for (const p of await cliente.todos<ProdutoTrier>('/integracao/produto/obter-v1', { codigo: lote, ativo: true }, REGISTROS_POR_PAGINA)) {
+        if (typeof p.codigo === 'number' && p.ativo !== false && pedidos.has(p.codigo)) porCodigo.set(p.codigo, p);
+      }
+    }
+    return porCodigo;
+  }
+
+  /**
+   * Quantidade vendida por produto nos últimos `dias` dias, lida em janelas de 7 dias. Devolução/estorno (tipoCancelamento) não conta.
+   * Um produto vendido aparece no mapa mesmo que a soma seja 0. Qualquer falha de leitura propaga: quem chama não grava nada.
+   */
+  static async lerVendas(cliente: ClienteTrier, dias: number, etapa: (t: string, p: number) => void, progressoInicial: number, faixa: number): Promise<{ quantidades: Map<number, number>; vendasLidas: number }> {
+    const hoje = new Date();
+    const inicioPeriodo = new Date(hoje.getTime() - dias * 86_400_000);
+    const janelas: Array<{ de: Date; ate: Date }> = [];
+    for (let de = new Date(inicioPeriodo); de < hoje; de = new Date(de.getTime() + DIAS_POR_JANELA_DE_VENDAS * 86_400_000)) {
+      janelas.push({ de, ate: new Date(Math.min(de.getTime() + DIAS_POR_JANELA_DE_VENDAS * 86_400_000, hoje.getTime())) });
+    }
+    const quantidades = new Map<number, number>();
+    let vendasLidas = 0;
+    for (let i = 0; i < janelas.length; i++) {
+      etapa(`Lendo vendas (${i + 1} de ${janelas.length} semanas)`, progressoInicial + (faixa * i) / janelas.length);
+      const { de, ate } = janelas[i];
+      for await (const pagina of cliente.paginas<VendaTrier>('/integracao/venda/obter-v1', { dataEmissaoInicial: isoBrasilia(de), dataEmissaoFinal: isoBrasilia(ate) }, VENDAS_POR_PAGINA)) {
+        for (const venda of pagina) {
+          vendasLidas++;
+          if (venda.tipoCancelamento) continue; // devolução/estorno não é venda
+          for (const item of venda.itens ?? []) {
+            if (typeof item.codigoProduto !== 'number') continue;
+            quantidades.set(item.codigoProduto, (quantidades.get(item.codigoProduto) ?? 0) + (numero(item.quantidadeProdutos) ?? 0));
+          }
+        }
+      }
+    }
+    return { quantidades, vendasLidas };
+  }
+
   /**
    * O coração: monta a lista de "parados" a partir da API e entrega ao mesmo caminho da importação do relatório.
    * Parado = tem saldo em estoque, nenhuma venda (sem devolução/estorno) nos últimos `diasSemVenda` dias e a última
@@ -214,43 +269,12 @@ export class EstoqueTrierService {
   private static async sincronizar(organizacaoId: string, autor: AutorEstoque, cliente: ClienteTrier, regras: RegrasParado, etapa: (t: string, p: number) => void): Promise<ResultadoSincronizacaoTrier> {
     const { diasSemVenda, diasEntradaRecente } = regras;
 
-    // o cadastro tem dezenas de milhares de produtos e só uns milhares com saldo: começa pelo estoque
-    etapa('Lendo o estoque', 2);
-    const estoques = await cliente.todos<EstoqueTrier>('/integracao/estoque/obter-v1', { ativo: true, quantidadeEstoqueInicial: 1 }, REGISTROS_POR_PAGINA);
-    const estoquePorCodigo = new Map<number, EstoqueTrier>();
-    for (const e of estoques) if (typeof e.codigoProduto === 'number' && (numero(e.quantidadeEstoque) ?? 0) > 0) estoquePorCodigo.set(e.codigoProduto, e);
-
-    const codigos = [...estoquePorCodigo.keys()];
-    const porCodigo = new Map<number, ProdutoTrier>();
-    for (let i = 0; i < codigos.length; i += PRODUTOS_POR_CONSULTA) {
-      etapa(`Lendo o cadastro dos produtos com estoque (${Math.min(i + PRODUTOS_POR_CONSULTA, codigos.length)} de ${codigos.length})`, 4 + (14 * i) / Math.max(1, codigos.length));
-      const lote = codigos.slice(i, i + PRODUTOS_POR_CONSULTA);
-      for (const p of await cliente.todos<ProdutoTrier>('/integracao/produto/obter-v1', { codigo: lote, ativo: true }, REGISTROS_POR_PAGINA)) {
-        if (typeof p.codigo === 'number' && p.ativo !== false && estoquePorCodigo.has(p.codigo)) porCodigo.set(p.codigo, p);
-      }
-    }
+    const estoquePorCodigo = await this.lerEstoque(cliente, etapa);
+    const porCodigo = await this.lerCadastro(cliente, [...estoquePorCodigo.keys()], etapa, 4, 14);
     const comEstoque = [...porCodigo.values()];
 
-    // vendas dos últimos N dias, por janelas de 7 dias
     const hoje = new Date();
-    const inicioPeriodo = new Date(hoje.getTime() - diasSemVenda * 86_400_000);
-    const janelas: Array<{ de: Date; ate: Date }> = [];
-    for (let de = new Date(inicioPeriodo); de < hoje; de = new Date(de.getTime() + DIAS_POR_JANELA_DE_VENDAS * 86_400_000)) {
-      janelas.push({ de, ate: new Date(Math.min(de.getTime() + DIAS_POR_JANELA_DE_VENDAS * 86_400_000, hoje.getTime())) });
-    }
-    const vendidos = new Set<number>();
-    let vendasLidas = 0;
-    for (let i = 0; i < janelas.length; i++) {
-      etapa(`Lendo vendas (${i + 1} de ${janelas.length} semanas)`, 20 + (70 * i) / janelas.length);
-      const { de, ate } = janelas[i];
-      for await (const pagina of cliente.paginas<VendaTrier>('/integracao/venda/obter-v1', { dataEmissaoInicial: isoBrasilia(de), dataEmissaoFinal: isoBrasilia(ate) }, VENDAS_POR_PAGINA)) {
-        for (const venda of pagina) {
-          vendasLidas++;
-          if (venda.tipoCancelamento) continue; // devolução/estorno não é venda
-          for (const item of venda.itens ?? []) if (typeof item.codigoProduto === 'number') vendidos.add(item.codigoProduto);
-        }
-      }
-    }
+    const { quantidades: vendidos, vendasLidas } = await this.lerVendas(cliente, diasSemVenda, etapa, 20, 70);
     if (vendasLidas === 0) {
       throw new AppError(`O Trier não devolveu nenhuma venda dos últimos ${diasSemVenda} dias. Sem as vendas não dá para saber o que está parado, então nada foi alterado. Confira o servidor e o token.`, 422);
     }

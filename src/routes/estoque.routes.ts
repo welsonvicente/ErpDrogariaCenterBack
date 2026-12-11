@@ -18,6 +18,10 @@ router.put('/trier', asyncHandler(EstoqueTrierController.salvar));
 router.delete('/trier', asyncHandler(EstoqueTrierController.remover));
 router.post('/trier/testar', asyncHandler(EstoqueTrierController.testar));
 router.post('/trier/sincronizar', asyncHandler(EstoqueTrierController.sincronizar));
+// Lista de produtos para a tela Preço de venda (substitui baixar/importar o relatório). Mesma conexão acima.
+router.post('/trier/preco-venda', asyncHandler(EstoqueTrierController.buscarListaPreco));
+router.get('/trier/preco-venda', asyncHandler(EstoqueTrierController.andamentoListaPreco));
+router.get('/trier/preco-venda/lista', asyncHandler(EstoqueTrierController.listaPreco));
 router.post('/importacoes', asyncHandler(EstoqueController.importar));
 router.post('/importacoes/:id/restaurar', asyncHandler(EstoqueController.restaurar));
 router.get('/importacoes/:id/arquivo', asyncHandler(EstoqueController.baixarArquivo));
