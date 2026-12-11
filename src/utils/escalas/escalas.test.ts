@@ -513,6 +513,34 @@ describe('dia de loja fechada', () => {
     }
   });
 
+  it('folga fixa vale sempre: estagiário de 6h em 5 dias, só seg–sex, nunca cai em sábado ou domingo', () => {
+    const estagiario = perfil('EST', 'BALCAO', 'PERSONALIZADO', {
+      cargaSemanalMin: 30 * 60,
+      diasTrabalhoSemana: 5,
+      diasFolga: [0, 6],
+      intervaloMin: 0, // 6h seguidas, sem o almoço de 1h: 07–13 rende 6h líquidas
+      horarioFixo: true,
+      horarioHabitual: { inicio: '07:00', fim: '13:00' },
+    });
+    const perfis = [...equipe(), estagiario];
+    const turnos = gerarEscala({ inicio: INICIO, fim: FIM, perfis, modelos, config: { ...config, diasFechados: [] }, fixos: [] }).filter((t) => t.usuarioId === 'EST');
+    const trabalhados = turnos.filter((t) => t.tipo === 'TRABALHO');
+    expect(trabalhados).toHaveLength(10);
+    for (const t of trabalhados) {
+      expect([0, 6]).not.toContain(diaDaSemana(t.data));
+      expect([t.inicio, t.fim]).toEqual(['07:00', '13:00']);
+    }
+    const semana1 = trabalhados.filter((t) => t.data <= '2026-12-13').reduce((acc, t) => acc + minutosTrabalhados(t), 0);
+    expect(semana1).toBe(30 * 60);
+  });
+
+  it('folga fixa vale mesmo quando passa da cota da semana (5 folgas fixas com 5 dias de trabalho): ninguém é escalado nelas', () => {
+    const contraditorio = perfil('EST', 'BALCAO', 'PERSONALIZADO', { cargaSemanalMin: 30 * 60, diasTrabalhoSemana: 5, diasFolga: [1, 2, 3, 4, 5], horarioFixo: true, horarioHabitual: { inicio: '07:00', fim: '13:00' } });
+    const turnos = gerarEscala({ inicio: INICIO, fim: FIM, perfis: [...equipe(), contraditorio], modelos, config, fixos: [] });
+    for (const t of turnos.filter((x) => x.usuarioId === 'EST' && x.tipo === 'TRABALHO')) expect([1, 2, 3, 4, 5]).not.toContain(diaDaSemana(t.data));
+    expect(turnos.filter((x) => x.usuarioId === 'EST' && x.tipo === 'FOLGA').length).toBeGreaterThanOrEqual(10);
+  });
+
   it('sem o dia fechado, o mesmo dia volta a ter gente trabalhando', () => {
     const aberto = gerar(base).filter((t) => t.data === FECHADO && t.tipo === 'TRABALHO');
     expect(aberto.length).toBeGreaterThan(5);
@@ -644,5 +672,58 @@ describe('5x2 de 42h: 8h24 por dia, 1h de intervalo e almoço escalonado', () =>
     expect(avisos[0].mensagem).toMatch(/B1 e B2 \(11:30 às 12:00\)/);
     const separados = validarEscala({ inicio: '2026-08-04', fim: '2026-08-04', turnos: [a, sozinho], perfis, config }).filter((c) => c.tipo === 'ALMOCO_SIMULTANEO');
     expect(separados).toEqual([]);
+  });
+});
+
+describe('Estágio (Lei 11.788/2008): 6h por dia e 30h por semana', () => {
+  const cfg = { ...configPadrao(), diasFechados: [] };
+  const estagiario = (extra: Partial<PerfilColaborador> = {}) =>
+    perfil('EST', 'BALCAO', 'ESTAGIO', { cargo: 'Estagiário', cargaSemanalMin: 30 * 60, diasTrabalhoSemana: 5, ...extra });
+  const gerarComEstagiario = (est: PerfilColaborador) => gerarEscala({ inicio: INICIO, fim: FIM, perfis: [...equipe(), est], modelos, config: cfg, fixos: [] }).filter((t) => t.usuarioId === 'EST');
+
+  it('seg–sex com horário fixo: 6h líquidas por dia (6h15 com os 15 min de intervalo), 30h por semana, nunca sábado nem domingo', () => {
+    const turnos = gerarComEstagiario(estagiario({ diasFolga: [0, 6], horarioFixo: true, horarioHabitual: { inicio: '07:00', fim: '13:15' } }));
+    const trabalhados = turnos.filter((t) => t.tipo === 'TRABALHO');
+    expect(trabalhados).toHaveLength(10);
+    for (const t of trabalhados) {
+      expect([0, 6]).not.toContain(diaDaSemana(t.data));
+      expect(minutosTrabalhados(t)).toBe(6 * 60);
+      expect(minutosDeIntervalo(t)).toBe(15);
+    }
+    expect(trabalhados.filter((t) => t.data <= '2026-12-13').reduce((acc, t) => acc + minutosTrabalhados(t), 0)).toBe(30 * 60);
+    expect(validarEscala({ inicio: INICIO, fim: FIM, turnos: trabalhados, perfis: [estagiario({ diasFolga: [0, 6] })], config: cfg }).filter((c) => c.usuarioId === 'EST' && c.gravidade === 'ERRO')).toEqual([]);
+  });
+
+  it('no domingo não faz as 9h fixas da loja: o dia dele continua com no máximo 6h e a semana com no máximo 30h', () => {
+    const turnos = gerarComEstagiario(estagiario({ diasFolga: [] }));
+    const trabalhados = turnos.filter((t) => t.tipo === 'TRABALHO');
+    expect(trabalhados.length).toBeGreaterThan(0);
+    for (const t of trabalhados) expect(minutosTrabalhados(t)).toBeLessThanOrEqual(6 * 60);
+    for (const segunda of [INICIO, '2026-12-14']) {
+      const semana = trabalhados.filter((t) => segundaDaSemana(t.data) === segunda).reduce((acc, t) => acc + minutosTrabalhados(t), 0);
+      expect(semana).toBeLessThanOrEqual(30 * 60);
+    }
+  });
+
+  it('o gerador manda sobre o estagiário só dentro da lei: forçar 6x1 ou 12x36 na geração não muda o modelo dele', () => {
+    const [est] = comModeloForcado([estagiario()], 'SEIS_UM');
+    expect(est.modelo).toBe('ESTAGIO');
+    expect(est.cargaSemanalMin).toBe(30 * 60);
+  });
+
+  it('avisa quando a carga cadastrada passa do limite da lei', () => {
+    const r = configPadrao().regras;
+    expect(avisosDoModelo({ nome: 'Jonas', modelo: 'ESTAGIO', cargaSemanalMin: 30 * 60, diasTrabalhoSemana: 5 }, r)).toEqual([]);
+    expect(avisosDoModelo({ nome: 'Jonas', modelo: 'ESTAGIO', cargaSemanalMin: 40 * 60, diasTrabalhoSemana: 5 }, r).join(' ')).toMatch(/30h por semana.*Lei do Estágio/);
+    expect(avisosDoModelo({ nome: 'Jonas', modelo: 'ESTAGIO', cargaSemanalMin: 30 * 60, diasTrabalhoSemana: 4 }, r).join(' ')).toMatch(/6h por dia/);
+  });
+
+  it('o validador barra turno de estagiário acima de 6h e semana acima de 30h', () => {
+    const est = estagiario();
+    const longo = validarEscala({ inicio: INICIO, fim: '2026-12-13', turnos: [trabalho('EST', '2026-12-08', '07:00', '14:15', 'BALCAO', ['10:00', '10:15'])], perfis: [est], config: cfg });
+    expect(longo.some((c) => c.tipo === 'EXCESSO_HORAS_DIA' && c.gravidade === 'ERRO' && /Lei do Estágio/.test(c.mensagem))).toBe(true);
+    const dias = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'].map((d) => trabalho('EST', d, '07:00', '13:15', 'BALCAO', ['10:00', '10:15']));
+    const semana = validarEscala({ inicio: INICIO, fim: '2026-12-13', turnos: dias, perfis: [est], config: cfg });
+    expect(semana.some((c) => c.tipo === 'EXCESSO_HORAS_SEMANA' && c.gravidade === 'ERRO' && /Lei do Estágio/.test(c.mensagem))).toBe(true);
   });
 });

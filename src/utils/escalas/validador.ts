@@ -1,5 +1,5 @@
 import { calcularCobertura, horaAberta, perfilDoDia, slotsDeTrabalho } from './cobertura';
-import { avisosDoModelo } from './modelos';
+import { avisosDoModelo, ESTAGIO_MAX_DIA_MIN, ESTAGIO_MAX_SEMANA_MIN } from './modelos';
 import { datasDoPeriodo, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
 import { Conflito, ConfigEscala, PerfilColaborador, ROTULO_SETOR_CURTO, SETORES, Turno } from './tipos';
 
@@ -98,14 +98,15 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
 
       const liquido = minutosTrabalhados(t);
       // 12x36 é jornada especial: o dia pode ter 12h, compensadas pelas 36h de descanso
-      const limiteDia = perfil?.modelo === 'DOZE_TRINTA_SEIS' ? Math.max(regras.jornadaMaximaDiariaMin, 12 * 60) : regras.jornadaMaximaDiariaMin;
+      // estagiário: teto de 6h por dia pela Lei do Estágio (art. 10)
+      const limiteDia = perfil?.modelo === 'DOZE_TRINTA_SEIS' ? Math.max(regras.jornadaMaximaDiariaMin, 12 * 60) : perfil?.modelo === 'ESTAGIO' ? ESTAGIO_MAX_DIA_MIN : regras.jornadaMaximaDiariaMin;
       if (liquido > limiteDia) {
         conflitos.push({
           tipo: 'EXCESSO_HORAS_DIA',
           gravidade: 'ERRO',
           usuarioId,
           data: t.data,
-          mensagem: `${nome} trabalha ${fmtMin(liquido)} em ${dia} (limite ${fmtMin(limiteDia)}).`,
+          mensagem: `${nome} trabalha ${fmtMin(liquido)} em ${dia} (limite ${fmtMin(limiteDia)}${perfil?.modelo === 'ESTAGIO' ? ', Lei do Estágio' : ''}).`,
         });
       }
 
@@ -177,8 +178,9 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
       const total = doTurnos.reduce((acc, t) => acc + minutosTrabalhados(t), 0);
       const semanaCompleta = segunda >= inicio && somarDias(segunda, 6) <= fim;
       const rotulo = `semana de ${fmtData(segunda)}`;
-      if (total > regras.jornadaMaximaSemanalMin) {
-        conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'ERRO', usuarioId, data: segunda, minutos: total, referenciaMin: regras.jornadaMaximaSemanalMin, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo} (limite ${fmtMin(regras.jornadaMaximaSemanalMin)}).` });
+      const limiteSemana = perfil?.modelo === 'ESTAGIO' ? ESTAGIO_MAX_SEMANA_MIN : regras.jornadaMaximaSemanalMin;
+      if (total > limiteSemana) {
+        conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'ERRO', usuarioId, data: segunda, minutos: total, referenciaMin: limiteSemana, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo} (limite ${fmtMin(limiteSemana)}${perfil?.modelo === 'ESTAGIO' ? ', Lei do Estágio' : ''}).` });
       } else if (perfil && total > perfil.cargaSemanalMin + regras.toleranciaCargaMin) {
         conflitos.push({ tipo: 'EXCESSO_HORAS_SEMANA', gravidade: 'AVISO', usuarioId, data: segunda, minutos: total, referenciaMin: perfil.cargaSemanalMin, mensagem: `${nome} soma ${fmtMin(total)} na ${rotulo}, acima da carga contratual de ${fmtMin(perfil.cargaSemanalMin)}.` });
       } else if (perfil && semanaCompleta && total < perfil.cargaSemanalMin - regras.toleranciaCargaMin) {

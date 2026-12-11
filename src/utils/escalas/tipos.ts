@@ -22,7 +22,7 @@ export const ROTULO_SETOR_CURTO: Record<Setor, string> = {
   ENTREGAS: 'Entregas',
 };
 
-export const MODELOS_ESCALA = ['CINCO_DOIS', 'SEIS_UM', 'DOZE_TRINTA_SEIS', 'PERSONALIZADO'] as const;
+export const MODELOS_ESCALA = ['CINCO_DOIS', 'SEIS_UM', 'DOZE_TRINTA_SEIS', 'PERSONALIZADO', 'ESTAGIO'] as const;
 export type ModeloEscala = (typeof MODELOS_ESCALA)[number];
 
 export const TIPOS_DIA = ['TRABALHO', 'FOLGA', 'AUSENCIA'] as const;

@@ -5,6 +5,14 @@ export const MODELOS_ESCOLHA: ModeloEscala[] = ['CINCO_DOIS', 'SEIS_UM', 'DOZE_T
 
 const OITO_HORAS = 8 * 60;
 
+/**
+ * Estágio (Lei 11.788/2008, art. 10, II): para ensino superior, médio regular e educação de jovens e adultos a jornada
+ * tem no máximo 6h por dia e 30h por semana. (Para os anos finais do fundamental e educação especial o teto é 4h/dia e
+ * 20h/semana: nesse caso o gerente baixa a carga no cadastro.) Estagiário não faz hora extra nem banco de horas.
+ */
+export const ESTAGIO_MAX_DIA_MIN = 6 * 60;
+export const ESTAGIO_MAX_SEMANA_MIN = 30 * 60;
+
 /** Carga semanal do 5x2 hoje: 42h (a meta é 40h; muda na configuração). */
 export const CARGA_CINCO_DOIS_PADRAO_MIN = 42 * 60;
 
@@ -23,6 +31,8 @@ export function diasDoModelo(modelo: ModeloEscala, diasPersonalizado: number | n
       return 6;
     case 'DOZE_TRINTA_SEIS':
       return 3.5;
+    case 'ESTAGIO':
+      return diasPersonalizado ?? 5;
     default:
       return diasPersonalizado ?? 6;
   }
@@ -37,6 +47,16 @@ export function diasDoModelo(modelo: ModeloEscala, diasPersonalizado: number | n
  */
 export function avisosDoModelo(p: Pick<PerfilColaborador, 'nome' | 'modelo' | 'cargaSemanalMin' | 'diasTrabalhoSemana'>, regras: RegrasTrabalhistas): string[] {
   const avisos: string[] = [];
+  if (p.modelo === 'ESTAGIO') {
+    const diasEst = diasDoModelo(p.modelo, p.diasTrabalhoSemana);
+    if (p.cargaSemanalMin > ESTAGIO_MAX_SEMANA_MIN) {
+      avisos.push(`${p.nome}: estagiário não pode passar de ${fmtHoras(ESTAGIO_MAX_SEMANA_MIN)} por semana (Lei do Estágio, art. 10); a carga cadastrada é ${fmtHoras(p.cargaSemanalMin)}.`);
+    }
+    if (p.cargaSemanalMin / diasEst > ESTAGIO_MAX_DIA_MIN) {
+      avisos.push(`${p.nome}: estagiário não pode passar de ${fmtHoras(ESTAGIO_MAX_DIA_MIN)} por dia (Lei do Estágio, art. 10); ${fmtHoras(p.cargaSemanalMin)} em ${diasEst} dias dá ${fmtHoras(p.cargaSemanalMin / diasEst)} por dia.`);
+    }
+    return avisos;
+  }
   if (p.cargaSemanalMin > regras.jornadaMaximaSemanalMin) {
     avisos.push(`${p.nome}: carga de ${fmtHoras(p.cargaSemanalMin)} por semana passa do limite de ${fmtHoras(regras.jornadaMaximaSemanalMin)}.`);
   }
@@ -58,7 +78,8 @@ export function avisosDoModelo(p: Pick<PerfilColaborador, 'nome' | 'modelo' | 'c
 /** Aplica um modelo escolhido na geração a todas as pessoas (o cadastro de cada um não muda). */
 export function comModeloForcado<T extends PerfilColaborador>(perfis: T[], modelo: ModeloEscala | null | undefined, cargaCincoDoisMin: number = CARGA_CINCO_DOIS_PADRAO_MIN): T[] {
   if (!modelo) return perfis;
-  return perfis.map((p) => ({ ...p, modelo, diasTrabalhoSemana: null, ...(modelo === 'CINCO_DOIS' ? { cargaSemanalMin: cargaCincoDoisMin } : {}) }));
+  // estagiário tem teto legal próprio (6h/dia, 30h/semana): nunca é empurrado para 5x2, 6x1 ou 12x36
+  return perfis.map((p) => (p.modelo === 'ESTAGIO' ? p : { ...p, modelo, diasTrabalhoSemana: null, ...(modelo === 'CINCO_DOIS' ? { cargaSemanalMin: cargaCincoDoisMin } : {}) }));
 }
 
 /** Quem está no 5x2 trabalha a carga do 5x2 definida na configuração, qualquer que seja a carga gravada no cadastro. */

@@ -1,6 +1,7 @@
 import { diaFechado, perfilDoDia, faixasDoDia, extraDeReforcoNaHora, horaAberta, minimoNaHora, MINUTOS_POR_SLOT, presencaDosTurnos, PresencaPorSetor, SLOTS_POR_DIA, slotsDeTrabalho } from './cobertura';
 import { datasDoPeriodo, deMinutos, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
 import { minutosTrabalhados } from './validador';
+import { ESTAGIO_MAX_DIA_MIN, ESTAGIO_MAX_SEMANA_MIN } from './modelos';
 import { ConfigEscala, ModeloTurno, PerfilColaborador, RegrasTrabalhistas, SETORES, Setor, Turno } from './tipos';
 
 /**
@@ -57,6 +58,14 @@ export function setorHabilitado(p: PerfilColaborador, setor: Setor): boolean {
   return setor === 'ENTREGAS' && p.podeSubstituirEntrega && p.substitutoAtivo;
 }
 
+/**
+ * Domingo e feriado têm horário fixo de 9h para todos. Quem tem "horário livre" no cadastro escapa disso, e o estagiário
+ * também: o teto dele é 6h por dia (Lei do Estágio), então faz o dia na medida da carga, dentro do funcionamento.
+ */
+function livreNoDomingoDe(p: PerfilColaborador): boolean {
+  return p.horarioLivreDomingo === true || p.modelo === 'ESTAGIO';
+}
+
 function folgasPorSemana(p: PerfilColaborador): number {
   switch (p.modelo) {
     case 'CINCO_DOIS':
@@ -64,6 +73,7 @@ function folgasPorSemana(p: PerfilColaborador): number {
     case 'SEIS_UM':
       return 1;
     case 'PERSONALIZADO':
+    case 'ESTAGIO':
       return Math.max(0, Math.min(7, 7 - (p.diasTrabalhoSemana ?? 5)));
     default:
       return 0;
@@ -74,11 +84,13 @@ function folgasPorSemana(p: PerfilColaborador): number {
 function alvoLiquido(p: PerfilColaborador, regras: RegrasTrabalhistas): number {
   if (p.modelo === 'DOZE_TRINTA_SEIS') return 11 * 60;
   const dias = 7 - folgasPorSemana(p);
-  return Math.min(regras.jornadaMaximaDiariaMin, Math.round(p.cargaSemanalMin / Math.max(1, dias)));
+  return Math.min(p.modelo === 'ESTAGIO' ? ESTAGIO_MAX_DIA_MIN : regras.jornadaMaximaDiariaMin, Math.round(p.cargaSemanalMin / Math.max(1, dias)));
 }
 
 /** Quem passa de 4h de trabalho tem a hora de descanso inteira (a CLT pede só 15 min até 6h, mas a loja dá 1h em todos os casos). */
 function intervaloExigido(liquido: number, p: PerfilColaborador, regras: RegrasTrabalhistas): number {
+  // estagiário: a Lei do Estágio não fixa intervalo; usa-se o curto (15 min), por analogia ao art. 71, §1º da CLT. O gerente pode mudar no cadastro.
+  if (p.modelo === 'ESTAGIO') return liquido > 4 * 60 ? (p.intervaloMin ?? regras.intervaloCurtoMin) : 0;
   if (liquido > 4 * 60) return Math.max(regras.intervaloLongoMin, p.intervaloMin ?? 0);
   return 0;
 }
@@ -161,7 +173,7 @@ function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[]
 
   // domingo e feriado: horário fixo para todos
   // (quem tem "horário livre no domingo/feriado" no cadastro escapa disso e usa qualquer horário dentro do funcionamento)
-  const livreNoDomingo = perfilDoDia(data) === 'domingo' && p.horarioLivreDomingo === true;
+  const livreNoDomingo = perfilDoDia(data) === 'domingo' && livreNoDomingoDe(p);
   if (perfilDoDia(data) === 'domingo' && !livreNoDomingo) {
     const fixo = domingoFixo(config);
     if (fixo) return [{ inicio: fixo.inicio, fim: fixo.fim, pausaIni: fixo.pausaIni, pausaFim: fixo.pausaFim, modelo: nomeDoModelo(fixo.inicio, fixo.fim) }];
@@ -334,6 +346,15 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
   for (const [, diasDaSemana] of semanas) {
     for (const p of ordenados) {
       if (p.modelo === 'DOZE_TRINTA_SEIS') continue;
+      // Folga fixa cadastrada é regra, não preferência: nunca se escala a pessoa nesses dias, mesmo que as fixas passem
+      // da cota de folgas da semana (ex.: estagiário que só trabalha seg–sex marca sáb e dom). A cota só decide as
+      // folgas que ELA escolhe, e conta as fixas.
+      for (const d of diasDaSemana) {
+        if (!p.diasFolga.includes(diaDaSemana(d)) || fixosPorDia.has(chaveDia(p.usuarioId, d)) || folga.get(d)?.has(p.usuarioId) || diaFechado(config, d)) continue;
+        if (imediato?.usuarioId === p.usuarioId && entregadores.some((e) => folga.get(d)?.has(e.usuarioId))) continue;
+        marcar(d, p.usuarioId);
+        if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
+      }
       const quota = Math.round((folgasPorSemana(p) * diasDaSemana.length) / 7);
       const jaFolga = diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).length;
       // loja fechada num dia que já era folga cadastrada da pessoa: é uma das folgas da semana (não gera uma terceira). Fechar num dia comum de trabalho não conta como folga.
@@ -347,19 +368,9 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
       }
       faltam = Math.min(faltam, livres.length);
 
-      // folgas fixas cadastradas valem primeiro
-      const preferidos = livres
-        .filter((d) => p.diasFolga.includes(diaDaSemana(d)))
-        .filter((d) => !(imediato?.usuarioId === p.usuarioId && entregadores.some((e) => folga.get(d)?.has(e.usuarioId))))
-        .slice(0, faltam);
-      for (const d of preferidos) {
-        marcar(d, p.usuarioId);
-        if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
-      }
-      faltam -= preferidos.length;
-
+      // as folgas fixas já foram marcadas acima; aqui só entram as que faltam para completar a cota
       if (faltam > 0) {
-        const candidatos = livres.filter((d) => !preferidos.includes(d));
+        const candidatos = livres;
         const combos = combinacoes(candidatos, Math.min(faltam, candidatos.length));
         const maxSeguidos = config.regras.maxDiasConsecutivos;
         const anterior = diasDaSemana
@@ -499,7 +510,7 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
    */
   const fixosPorVir = (p: PerfilColaborador, data: string): { reservado: number; contado: number } | null => {
     const dom = domingoFixo(config);
-    if (!dom || perfilDoDia(data) === 'domingo' || p.horarioLivreDomingo) return null;
+    if (!dom || perfilDoDia(data) === 'domingo' || livreNoDomingoDe(p)) return null;
     const segunda = segundaDaSemana(data);
     let reservado = 0;
     let contado = 0;
@@ -604,7 +615,8 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
         if (proximoFixo?.tipo === 'TRABALHO' && proximoFixo.inicio && 1440 - c.fim + paraMinutos(proximoFixo.inicio) < descansoMin) return false;
         return true;
       };
-      const cabeNaSemana = (c: Candidato) => p.modelo === 'DOZE_TRINTA_SEIS' || acumulado + c.liquido <= regras.jornadaMaximaSemanalMin;
+      const limiteSemana = p.modelo === 'ESTAGIO' ? ESTAGIO_MAX_SEMANA_MIN : regras.jornadaMaximaSemanalMin;
+      const cabeNaSemana = (c: Candidato) => p.modelo === 'DOZE_TRINTA_SEIS' || acumulado + c.liquido <= limiteSemana;
       const validos = todos.filter((c) => respeitaDescanso(c) && cabeNaSemana(c));
       const soDescanso = todos.filter(respeitaDescanso);
       return validos.length > 0 ? validos : soDescanso.length > 0 ? soDescanso : todos;
