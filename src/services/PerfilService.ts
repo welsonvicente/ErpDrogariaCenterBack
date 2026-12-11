@@ -6,13 +6,14 @@ import { DefinirPinGestorDTO, TrocarPinDTO } from '../dtos/usuario.dto';
 import { PerfilUsuario, Usuario } from '../models/Usuario';
 import { UsuarioRepository } from '../repositories/UsuarioRepository';
 import { AppError } from '../utils/AppError';
+import { modulosDe, temAcessoAoPainel } from '../utils/permissoes';
 
 const SALT_ROUNDS = 10;
 
 /** Remove campos sensíveis (hashes) antes de devolver o usuário pela API. */
 function sanitize(usuario: Usuario) {
   const { pinHash, senhaHash, ...publico } = usuario;
-  return publico;
+  return { ...publico, modulos: modulosDe(usuario) };
 }
 
 /**
@@ -58,7 +59,7 @@ export class PerfilService {
   static async definirPinGestor(id: string, { pinAtual, novoPin }: DefinirPinGestorDTO) {
     const usuario = await this.findOrFail(id);
 
-    if (usuario.perfil !== PerfilUsuario.ADMIN && usuario.perfil !== PerfilUsuario.GERENTE) {
+    if (!temAcessoAoPainel(usuario)) {
       throw AppError.forbidden('Este usuário não tem acesso ao Painel do Gerente.');
     }
     if (!usuario.pinHash) {
@@ -95,7 +96,7 @@ export class PerfilService {
       throw AppError.forbidden('Este usuário não usa login por PIN.');
     }
 
-    const ehGestao = usuario.perfil === PerfilUsuario.ADMIN || usuario.perfil === PerfilUsuario.GERENTE;
+    const ehGestao = temAcessoAoPainel(usuario);
     if (ehGestao && novoPin.length < PIN_MIN_DIGITOS_GESTOR) {
       throw new AppError(`Como você tem acesso de gerente, o PIN precisa ter ao menos ${PIN_MIN_DIGITOS_GESTOR} dígitos.`, 422);
     }

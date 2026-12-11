@@ -1,13 +1,13 @@
 import express, { Router } from 'express';
 import { ConciliadorController } from '../controllers/ConciliadorController';
-import { authenticate, requireGerente } from '../middlewares/authMiddleware';
+import { authenticate, requireModulo } from '../middlewares/authMiddleware';
 import { LIMITE_ARQUIVO_BYTES } from '../services/ConciliadorService';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
 // Vendas, recebimentos e fechamento de caixa são dado financeiro da gestão: só ADMIN/GERENTE.
-router.use(authenticate, requireGerente);
+router.use(authenticate, requireModulo('CONCILIADOR'));
 
 // Vendas direto do Trier (API de integração), sem importar o relatório. Usa a conexão configurada em Estoque parado.
 router.get('/trier/vendas', asyncHandler(ConciliadorController.vendasTrier));

@@ -5,6 +5,7 @@ import { PerfilUsuario, Usuario } from '../models/Usuario';
 import { DespesaRepository } from '../repositories/DespesaRepository';
 import { UsuarioRepository } from '../repositories/UsuarioRepository';
 import { AppError } from '../utils/AppError';
+import { CHAVES_MODULOS, ehModuloValido, ModuloChave, modulosDe, MODULOS } from '../utils/permissoes';
 import { AuditoriaService } from './AuditoriaService';
 
 const SALT_ROUNDS = 10;
@@ -12,7 +13,8 @@ const SALT_ROUNDS = 10;
 /** Remove campos sensíveis (hashes) antes de devolver o usuário pela API. */
 function sanitize(usuario: Usuario) {
   const { pinHash, senhaHash, ...publico } = usuario;
-  return publico;
+  // `permissoes` é o que o ADMIN gravou (null = padrão do papel); `modulos` é o que a pessoa de fato pode abrir.
+  return { ...publico, modulos: modulosDe(usuario) };
 }
 
 /** Gestão de funcionários (perfil FUNCIONARIO) dentro de uma organização, feita pelo gerente/admin. */
@@ -36,10 +38,16 @@ export class UsuarioService {
    * `autorEhAdmin` vem de quem está autenticado; as rotas de ADMIN já barram
    * antes, isto é a defesa da camada de negócio.
    */
-  private static assertPodeGerenciar(alvo: Usuario, autorEhAdmin: boolean) {
-    if (alvo.perfil === PerfilUsuario.FUNCIONARIO) return;
+  private static assertPodeGerenciar(alvo: Usuario, autorEhAdmin: boolean, autorModulos: string[] = []) {
     if (autorEhAdmin) return;
-    throw AppError.forbidden('Somente o administrador da organização pode alterar contas de gestão.');
+    if (alvo.perfil !== PerfilUsuario.FUNCIONARIO) {
+      throw AppError.forbidden('Somente o administrador da organização pode alterar contas de gestão.');
+    }
+    // Quem não é ADMIN não mexe (PIN, nome, exclusão) numa conta que abre ferramentas que ele mesmo não tem:
+    // redefinir o PIN de alguém e entrar como a pessoa seria uma escada para acessos que o ADMIN não deu.
+    if (modulosDe(alvo).some((m) => !autorModulos.includes(m))) {
+      throw AppError.forbidden('Essa conta tem acesso a ferramentas que você não tem. Só o administrador pode alterá-la.');
+    }
   }
 
   /**
@@ -107,9 +115,9 @@ export class UsuarioService {
   }
 
   /** `autorId` é quem está autenticado fazendo a alteração — usado só pra registrar na auditoria. */
-  static async update(organizacaoId: string, id: string, autorId: string, data: AtualizarFuncionarioDTO, autorEhAdmin = false) {
+  static async update(organizacaoId: string, id: string, autorId: string, data: AtualizarFuncionarioDTO, autorEhAdmin = false, autorModulos: string[] = []) {
     const existente = await this.findOrFail(organizacaoId, id);
-    this.assertPodeGerenciar(existente, autorEhAdmin);
+    this.assertPodeGerenciar(existente, autorEhAdmin, autorModulos);
 
     if (data.ativo === false) {
       await this.assertNaoEhUltimoAdmin(existente, 'inativar');
@@ -182,9 +190,48 @@ export class UsuarioService {
   }
 
   /** Inativação lógica (soft delete) — preserva o histórico de despesas já lançadas. */
-  static async deactivate(organizacaoId: string, id: string, autorEhAdmin = false) {
+  /**
+   * O ADMIN define quais ferramentas cada pessoa abre. `modulos: null` volta ao padrão do papel.
+   * O ADMIN em si não tem lista: sempre vê tudo (senão alguém poderia se trancar fora da própria conta).
+   * Quando um FUNCIONARIO passa a ter alguma ferramenta, o PIN forte é zerado: o painel só abre depois que a
+   * própria pessoa definir um PIN à altura (mesma regra de quando alguém é promovido a gerente).
+   */
+  static async definirPermissoes(organizacaoId: string, id: string, autorId: string, modulos: string[] | null) {
     const existente = await this.findOrFail(organizacaoId, id);
-    this.assertPodeGerenciar(existente, autorEhAdmin);
+    if (existente.perfil === PerfilUsuario.ADMIN) {
+      throw new AppError('O administrador sempre tem acesso a todas as ferramentas.', 422);
+    }
+
+    let permissoes: string[] | null = null;
+    if (modulos !== null) {
+      const invalidos = modulos.filter((m) => !ehModuloValido(m));
+      if (invalidos.length > 0) throw new AppError(`Ferramenta desconhecida: ${invalidos.join(', ')}.`, 422);
+      permissoes = CHAVES_MODULOS.filter((chave) => modulos.includes(chave)); // sem repetição, na ordem do catálogo
+    }
+
+    const antes = modulosDe(existente);
+    const depois = modulosDe({ perfil: existente.perfil, permissoes });
+    const alteracoes: Partial<Usuario> = { permissoes };
+    if (antes.length === 0 && depois.length > 0) alteracoes.pinForte = false;
+
+    const atualizado = await UsuarioRepository.update(id, alteracoes);
+    logger.info('Permissões de ferramentas alteradas', { usuarioId: id, organizacaoId, depois });
+
+    const rotulo = (lista: ModuloChave[]) => (lista.length === 0 ? 'nenhuma' : lista.length === CHAVES_MODULOS.length ? 'todas' : lista.map((c) => MODULOS.find((m) => m.chave === c)!.rotulo).join(', '));
+    const autor = await UsuarioRepository.findById(autorId);
+    await AuditoriaService.registrar(
+      organizacaoId,
+      { nome: autor?.nome ?? '—', email: autor?.email ?? null },
+      'usuario.permissoes_alteradas',
+      `${existente.nome}: ${rotulo(antes)} → ${rotulo(depois)}`,
+    );
+
+    return sanitize(atualizado!);
+  }
+
+  static async deactivate(organizacaoId: string, id: string, autorEhAdmin = false, autorModulos: string[] = []) {
+    const existente = await this.findOrFail(organizacaoId, id);
+    this.assertPodeGerenciar(existente, autorEhAdmin, autorModulos);
     await this.assertNaoEhUltimoAdmin(existente, 'inativar');
 
     const atualizado = await UsuarioRepository.update(id, { ativo: false });
@@ -192,18 +239,18 @@ export class UsuarioService {
     return sanitize(atualizado!);
   }
 
-  static async activate(organizacaoId: string, id: string, autorEhAdmin = false) {
+  static async activate(organizacaoId: string, id: string, autorEhAdmin = false, autorModulos: string[] = []) {
     const existente = await this.findOrFail(organizacaoId, id);
-    this.assertPodeGerenciar(existente, autorEhAdmin);
+    this.assertPodeGerenciar(existente, autorEhAdmin, autorModulos);
 
     const atualizado = await UsuarioRepository.update(id, { ativo: true });
     logger.info('Funcionário ativado', { usuarioId: id, organizacaoId });
     return sanitize(atualizado!);
   }
 
-  static async remove(organizacaoId: string, id: string, autorEhAdmin = false) {
+  static async remove(organizacaoId: string, id: string, autorEhAdmin = false, autorModulos: string[] = []) {
     const existente = await this.findOrFail(organizacaoId, id);
-    this.assertPodeGerenciar(existente, autorEhAdmin);
+    this.assertPodeGerenciar(existente, autorEhAdmin, autorModulos);
     await this.assertNaoEhUltimoAdmin(existente, 'excluir');
 
     const totalDespesas = await DespesaRepository.countByUsuario(id);

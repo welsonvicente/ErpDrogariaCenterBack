@@ -6,6 +6,7 @@ import { AppError } from '../utils/AppError';
 import { asyncHandler } from '../utils/asyncHandler';
 import { PerfilUsuario } from '../models/Usuario';
 import { UsuarioRepository } from '../repositories/UsuarioRepository';
+import { ModuloChave, modulosDe } from '../utils/permissoes';
 
 /**
  * Qual credencial a pessoa usou pra entrar. Fica no token porque a exigência de
@@ -17,7 +18,7 @@ import { UsuarioRepository } from '../repositories/UsuarioRepository';
 export type CredencialUsada = 'senha' | 'pin';
 
 export interface AuthenticatedRequest extends Request {
-  usuario?: { id: string; organizacaoId: string; perfil: PerfilUsuario; email: string | null; via: CredencialUsada };
+  usuario?: { id: string; organizacaoId: string; perfil: PerfilUsuario; email: string | null; via: CredencialUsada; modulos?: ModuloChave[] };
 }
 
 interface JwtPayload {
@@ -167,3 +168,55 @@ export const requireAdmin = asyncHandler(async (req: AuthenticatedRequest, _res:
   req.usuario = { ...usuarioDoToken, perfil: usuario.perfil };
   next();
 });
+
+/** Resultado de `verificarAcessoAoModulo`. */
+type ResultadoAcessoAoModulo =
+  | { permitido: true; perfilAtual: PerfilUsuario; modulos: ModuloChave[] }
+  | { permitido: false; motivo: 'SEM_PERMISSAO' | 'PIN_FRACO' };
+
+/**
+ * A pessoa pode abrir ALGUMA das ferramentas pedidas? Quem libera é o ADMIN, ferramenta a ferramenta (ver
+ * utils/permissoes.ts). Consulta o banco a cada requisição, como `requireGerente`: tirar uma permissão vale já na
+ * requisição seguinte, não só quando o token vence.
+ *
+ * A regra do PIN forte vale para QUALQUER pessoa com alguma ferramenta liberada, seja qual for o papel: o PIN de
+ * 4 dígitos foi escolhido para lançar um gasto no balcão, não para abrir o financeiro, o fiscal ou o estoque.
+ */
+export async function verificarAcessoAoModulo(
+  usuarioDoToken: NonNullable<AuthenticatedRequest['usuario']>,
+  modulosAceitos: ModuloChave[],
+): Promise<ResultadoAcessoAoModulo> {
+  const usuario = await UsuarioRepository.findByIdInOrganizacao(usuarioDoToken.organizacaoId, usuarioDoToken.id);
+  if (!usuario || !usuario.ativo) return { permitido: false, motivo: 'SEM_PERMISSAO' };
+
+  const modulos = modulosDe(usuario);
+  if (!modulosAceitos.some((m) => modulos.includes(m))) return { permitido: false, motivo: 'SEM_PERMISSAO' };
+
+  if (usuarioDoToken.via === 'pin' && !usuario.pinForte) return { permitido: false, motivo: 'PIN_FRACO' };
+
+  return { permitido: true, perfilAtual: usuario.perfil, modulos };
+}
+
+/**
+ * Exige que a pessoa tenha liberada pelo menos uma das ferramentas indicadas (ADMIN sempre tem todas).
+ * Substitui `requireGerente` nas rotas de cada ferramenta: o papel sozinho deixou de decidir o que se vê.
+ * Encadear depois de `authenticate`.
+ */
+export function requireModulo(...modulosAceitos: ModuloChave[]) {
+  return asyncHandler(async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
+    const usuarioDoToken = req.usuario;
+    if (!usuarioDoToken) throw AppError.unauthorized('Token de autenticação ausente.');
+
+    const resultado = await verificarAcessoAoModulo(usuarioDoToken, modulosAceitos);
+    if (!resultado.permitido) {
+      if (resultado.motivo === 'PIN_FRACO') {
+        throw new AppError('Defina um PIN de acesso ao painel antes de continuar.', 428, { acao: 'DEFINIR_PIN_GESTOR' });
+      }
+      logger.warn('Acesso negado: ferramenta não liberada para a pessoa', { usuarioId: usuarioDoToken.id, modulos: modulosAceitos });
+      throw AppError.forbidden('Você não tem acesso a esta ferramenta.');
+    }
+
+    req.usuario = { ...usuarioDoToken, perfil: resultado.perfilAtual, modulos: resultado.modulos };
+    next();
+  });
+}

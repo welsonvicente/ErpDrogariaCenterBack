@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { CriticaPedidoController } from '../controllers/CriticaPedidoController';
-import { authenticate, requireGerente } from '../middlewares/authMiddleware';
+import { authenticate, requireModulo } from '../middlewares/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
 // Compra e custo são dado financeiro da gestão: só ADMIN/GERENTE, como o resto da área de Gestão.
-router.use(authenticate, requireGerente);
+router.use(authenticate, requireModulo('CRITICA_PEDIDO'));
 
 router.get('/', asyncHandler(CriticaPedidoController.listar));
 router.post('/', asyncHandler(CriticaPedidoController.criar));

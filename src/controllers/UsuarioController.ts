@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { PerfilUsuario } from '../models/Usuario';
-import { atualizarFuncionarioSchema, criarFuncionarioSchema } from '../dtos/usuario.dto';
+import { atualizarFuncionarioSchema, criarFuncionarioSchema, definirPermissoesSchema } from '../dtos/usuario.dto';
 import { UsuarioService } from '../services/UsuarioService';
 
 /** Gestão de funcionários — todas as rotas exigem gerente autenticado (ver routes/usuario.routes.ts). */
@@ -14,6 +14,11 @@ export class UsuarioController {
   static async list(req: AuthenticatedRequest, res: Response) {
     const incluirInativos = req.query.incluirInativos === 'true';
     const funcionarios = await UsuarioService.list(req.usuario!.organizacaoId, incluirInativos);
+    // Sem a ferramenta Funcionários a pessoa só precisa saber QUEM existe (filtros): nada de código de login nem de permissões.
+    if (!req.usuario!.modulos?.includes('FUNCIONARIOS')) {
+      res.status(200).json(funcionarios.map(({ id, nome, icone, perfil, ativo }) => ({ id, nome, icone, perfil, ativo })));
+      return;
+    }
     res.status(200).json(funcionarios);
   }
 
@@ -36,22 +41,28 @@ export class UsuarioController {
 
   static async update(req: AuthenticatedRequest, res: Response) {
     const data = atualizarFuncionarioSchema.parse(req.body);
-    const funcionario = await UsuarioService.update(req.usuario!.organizacaoId, req.params.id, req.usuario!.id, data, UsuarioController.ehAdmin(req));
+    const funcionario = await UsuarioService.update(req.usuario!.organizacaoId, req.params.id, req.usuario!.id, data, UsuarioController.ehAdmin(req), req.usuario!.modulos ?? []);
     res.status(200).json(funcionario);
   }
 
+  /** Só o ADMIN (a rota já barra): define as ferramentas liberadas de uma pessoa. */
+  static async definirPermissoes(req: AuthenticatedRequest, res: Response) {
+    const { modulos } = definirPermissoesSchema.parse(req.body);
+    res.status(200).json(await UsuarioService.definirPermissoes(req.usuario!.organizacaoId, req.params.id, req.usuario!.id, modulos));
+  }
+
   static async deactivate(req: AuthenticatedRequest, res: Response) {
-    await UsuarioService.deactivate(req.usuario!.organizacaoId, req.params.id, UsuarioController.ehAdmin(req));
+    await UsuarioService.deactivate(req.usuario!.organizacaoId, req.params.id, UsuarioController.ehAdmin(req), req.usuario!.modulos ?? []);
     res.status(204).send();
   }
 
   static async activate(req: AuthenticatedRequest, res: Response) {
-    const funcionario = await UsuarioService.activate(req.usuario!.organizacaoId, req.params.id, UsuarioController.ehAdmin(req));
+    const funcionario = await UsuarioService.activate(req.usuario!.organizacaoId, req.params.id, UsuarioController.ehAdmin(req), req.usuario!.modulos ?? []);
     res.status(200).json(funcionario);
   }
 
   static async remove(req: AuthenticatedRequest, res: Response) {
-    await UsuarioService.remove(req.usuario!.organizacaoId, req.params.id, UsuarioController.ehAdmin(req));
+    await UsuarioService.remove(req.usuario!.organizacaoId, req.params.id, UsuarioController.ehAdmin(req), req.usuario!.modulos ?? []);
     res.status(204).send();
   }
 }

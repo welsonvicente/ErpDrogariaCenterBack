@@ -41,6 +41,15 @@ export const atualizarFuncionarioSchema = z
 export type AtualizarFuncionarioDTO = z.infer<typeof atualizarFuncionarioSchema>;
 
 /**
+ * Ferramentas liberadas para uma pessoa (só o ADMIN manda isto). `null` volta ao padrão: gerente vê tudo, funcionário
+ * não vê nada do painel. As chaves são conferidas contra o catálogo no service (ver utils/permissoes.ts).
+ */
+export const definirPermissoesSchema = z.object({
+  modulos: z.array(z.string().trim().min(1).max(40)).max(50).nullable(),
+});
+export type DefinirPermissoesDTO = z.infer<typeof definirPermissoesSchema>;
+
+/**
  * Troca de PIN feita pelo próprio funcionário pra liberar o Painel do Gerente.
  * Exige o PIN atual — é o que prova que é mesmo a pessoa, e não alguém que
  * pegou o terminal destravado no balcão.

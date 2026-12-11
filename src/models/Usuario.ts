@@ -88,6 +88,13 @@ export class Usuario {
   @Column({ name: 'pin_forte', default: false })
   pinForte!: boolean;
 
+  /**
+   * Ferramentas do painel liberadas para esta pessoa (chaves de utils/permissoes.ts), definidas só pelo ADMIN.
+   * Nulo = sem restrição: GERENTE vê tudo (como antes), FUNCIONARIO não vê nada do painel. ADMIN sempre vê tudo.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  permissoes!: string[] | null;
+
   @OneToMany(() => Despesa, (despesa) => despesa.usuario)
   despesas!: Despesa[];
 

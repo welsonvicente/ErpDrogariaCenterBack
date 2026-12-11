@@ -8,6 +8,7 @@ import { OrganizacaoRepository } from '../repositories/OrganizacaoRepository';
 import { UsuarioRepository } from '../repositories/UsuarioRepository';
 import { CredencialUsada } from '../middlewares/authMiddleware';
 import { AppError } from '../utils/AppError';
+import { modulosDe } from '../utils/permissoes';
 
 async function resolverOrganizacaoAtiva(slug: string) {
   const organizacao = await OrganizacaoRepository.findBySlug(slug);
@@ -71,7 +72,7 @@ export class AuthService {
 
     return {
       token,
-      usuario: { id: usuario.id, nome: usuario.nome, email: usuario.email, perfil: usuario.perfil },
+      usuario: { id: usuario.id, nome: usuario.nome, email: usuario.email, perfil: usuario.perfil, modulos: modulosDe(usuario) },
       organizacaoSlug: organizacao.slug,
     };
   }
@@ -112,6 +113,8 @@ export class AuthService {
         // O front usa isto pra saber se, ao abrir o painel, precisa pedir que a
         // pessoa defina o PIN dela antes (ver Usuario.pinForte).
         pinForte: usuario.pinForte,
+        // as ferramentas do painel que a pessoa pode abrir (o menu do front mostra só estas)
+        modulos: modulosDe(usuario),
       },
     };
   }

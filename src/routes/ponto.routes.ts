@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { PontoGestaoController, PontoTerminalController } from '../controllers/PontoController';
-import { authenticate, requireGerente } from '../middlewares/authMiddleware';
+import { authenticate, requireModulo } from '../middlewares/authMiddleware';
 import { autenticarTerminal, pontoTerminalRateLimiter } from '../middlewares/terminalMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
@@ -16,7 +16,7 @@ router.use('/terminal', terminal);
 
 // ---- gestão (ADMIN/GERENTE)
 const gestao = Router();
-gestao.use(authenticate, requireGerente);
+gestao.use(authenticate, requireModulo('PONTO'));
 gestao.get('/config', asyncHandler(PontoGestaoController.obterConfig));
 gestao.put('/config', asyncHandler(PontoGestaoController.salvarConfig));
 

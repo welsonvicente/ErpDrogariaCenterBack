@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { DespesaController } from '../controllers/DespesaController';
 import { DespesaExportController } from '../controllers/DespesaExportController';
-import { authenticate, requireGerente } from '../middlewares/authMiddleware';
+import { authenticate, requireModulo } from '../middlewares/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
@@ -13,14 +13,14 @@ router.post('/', authenticate, asyncHandler(DespesaController.create));
 router.get('/minhas', authenticate, asyncHandler(DespesaController.listMinhas));
 
 // Exportação (Excel/PDF) é uma ferramenta do dashboard do gerente.
-router.get('/exportar/excel', authenticate, requireGerente, asyncHandler(DespesaExportController.excel));
-router.get('/exportar/pdf', authenticate, requireGerente, asyncHandler(DespesaExportController.pdf));
+router.get('/exportar/excel', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaExportController.excel));
+router.get('/exportar/pdf', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaExportController.pdf));
 
 // Consultar/editar/remover despesas é restrito ao dashboard do gerente.
-router.get('/', authenticate, requireGerente, asyncHandler(DespesaController.list));
-router.get('/resumo', authenticate, requireGerente, asyncHandler(DespesaController.summary));
-router.get('/:id', authenticate, requireGerente, asyncHandler(DespesaController.getById));
-router.put('/:id', authenticate, requireGerente, asyncHandler(DespesaController.update));
-router.delete('/:id', authenticate, requireGerente, asyncHandler(DespesaController.remove));
+router.get('/', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaController.list));
+router.get('/resumo', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaController.summary));
+router.get('/:id', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaController.getById));
+router.put('/:id', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaController.update));
+router.delete('/:id', authenticate, requireModulo('GASTOS'), asyncHandler(DespesaController.remove));
 
 export default router;

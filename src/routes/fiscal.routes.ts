@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import { FiscalController } from '../controllers/FiscalController';
-import { authenticate, requireAdmin, requireGerente } from '../middlewares/authMiddleware';
+import { authenticate, requireAdmin, requireModulo } from '../middlewares/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
@@ -13,7 +13,7 @@ const adminParaContestar = (req: Request, res: Response, next: NextFunction) => 
 };
 
 // Notas fiscais de fornecedores são dado financeiro da gestão: ADMIN/GERENTE. Certificado e configuração: só ADMIN.
-router.use(authenticate, requireGerente);
+router.use(authenticate, requireModulo('FISCAL'));
 
 router.get('/painel', asyncHandler(FiscalController.painel));
 router.get('/diagnostico', asyncHandler(FiscalController.diagnostico));

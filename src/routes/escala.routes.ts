@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { EscalaColaboradorController, EscalaGestaoController } from '../controllers/EscalaController';
-import { authenticate, requireGerente } from '../middlewares/authMiddleware';
+import { authenticate, requireModulo } from '../middlewares/authMiddleware';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
@@ -17,7 +17,7 @@ router.post('/notificacoes/lidas', asyncHandler(EscalaColaboradorController.marc
 
 // ---- gestão (ADMIN/GERENTE)
 const gestao = Router();
-gestao.use(requireGerente);
+gestao.use(requireModulo('ESCALAS'));
 gestao.get('/config', asyncHandler(EscalaGestaoController.obterConfig));
 gestao.put('/config', asyncHandler(EscalaGestaoController.salvarConfig));
 
