@@ -8,6 +8,8 @@ import { analisarCapacidade } from '../utils/escalas/capacidade';
 import { calcularCobertura } from '../utils/escalas/cobertura';
 import { gerarEscala, turnoDeFolga } from '../utils/escalas/gerador';
 import { comModeloForcado } from '../utils/escalas/modelos';
+import { contarEspeciaisTrabalhados } from '../utils/escalas/restricoes';
+import { calcularVeredito } from '../utils/escalas/veredito';
 import { datasDoPeriodo, diferencaDias, somarDias } from '../utils/escalas/tempo';
 import { ConfigEscala, Conflito, ModeloEscala, PerfilColaborador, Turno } from '../utils/escalas/tipos';
 import { metricasDeCobertura } from '../utils/escalas/metricas';
@@ -111,7 +113,7 @@ export class EscalaService {
     const [turnos, config] = await Promise.all([this.turnosDe(id), EscalaCadastroService.obterConfig(organizacaoId)]);
     const { perfis, resumo } = await this.colaboradoresDa(organizacaoId, turnos, escala.modeloForcado);
     const conflitos = this.validar(escala, turnos, perfis, config);
-    return { escala, turnos, colaboradores: resumo, conflitos, resumoConflitos: resumoDeConflitos(conflitos), cobertura: this.coberturaDoPeriodo(escala, turnos, config), config };
+    return { escala, turnos, colaboradores: resumo, conflitos, resumoConflitos: resumoDeConflitos(conflitos), veredito: calcularVeredito(conflitos), cobertura: this.coberturaDoPeriodo(escala, turnos, config), config };
   }
 
   // ------------------------------------------------------------------- gerar
@@ -155,6 +157,43 @@ export class EscalaService {
     return [...porChave.values()];
   }
 
+  /**
+   * Quantos domingos e feriados cada pessoa trabalhou nos últimos dias (janela configurável, 90 por padrão) em escalas
+   * publicadas ou aprovadas. É a memória do rodízio: o gerador usa para dar a folga a quem mais trabalhou nesses dias,
+   * em vez de recomeçar a distribuição do zero a cada mês. Simulações não contam.
+   */
+  static async historicoEspeciais(organizacaoId: string, inicio: string, config: ConfigEscala, ids?: Set<string>): Promise<Record<string, number>> {
+    const janela = config.rodizioJanelaDias ?? 90;
+    const linhas = await repoTurno()
+      .createQueryBuilder('t')
+      .innerJoin(Escala, 'e', 'e.id = t.escala_id')
+      .where('t.organizacao_id = :organizacaoId', { organizacaoId })
+      .andWhere("t.tipo = 'TRABALHO'")
+      .andWhere('e.simulacao = false')
+      .andWhere("e.status IN ('PUBLICADA', 'APROVADA')")
+      .andWhere('t.data BETWEEN :de AND :ate', { de: somarDias(inicio, -janela), ate: somarDias(inicio, -1) })
+      .getMany();
+    // a mesma pessoa/dia pode aparecer em duas escalas sobrepostas: conta uma vez
+    const unicos = new Map<string, { usuarioId: string; data: string }>();
+    for (const t of linhas) if (!ids || ids.has(t.usuarioId)) unicos.set(`${t.usuarioId}|${t.data}`, { usuarioId: t.usuarioId, data: t.data });
+    return contarEspeciaisTrabalhados([...unicos.values()]);
+  }
+
+  /** Dias antes da admissão viram ausência fixa (como férias): a pessoa só entra na escala a partir de quando foi admitida. */
+  private static comAdmissao(perfis: PerfilColaborador[], inicio: string, fim: string, fixos: Turno[]): Turno[] {
+    const usados = new Set(fixos.map((t) => `${t.usuarioId}|${t.data}`));
+    const extras: Turno[] = [];
+    for (const p of perfis) {
+      if (!p.dataAdmissao || p.dataAdmissao <= inicio) continue;
+      const ultimo = somarDias(p.dataAdmissao, -1);
+      for (const data of datasDoPeriodo(inicio, ultimo < fim ? ultimo : fim)) {
+        if (usados.has(`${p.usuarioId}|${data}`)) continue;
+        extras.push({ ...turnoDeFolga(p.usuarioId, data, 'Antes da admissão'), tipo: 'AUSENCIA', funcao: MARCA_AUSENCIA_PERIODO, origem: 'TROCA' });
+      }
+    }
+    return [...fixos, ...extras];
+  }
+
   /** Fixos do período: ausências cadastradas (mandam em tudo), edições manuais, depois folgas/ausências aprovadas em pedidos. */
   private static async fixosDoPeriodo(organizacaoId: string, inicio: string, fim: string, ids: Set<string>, manuais: Turno[]): Promise<Turno[]> {
     const ausencias = await this.fixosDeAusencias(organizacaoId, inicio, fim, ids);
@@ -187,9 +226,10 @@ export class EscalaService {
     perfis = comModeloForcado(perfis, dto.modelo, config.cargaCincoDoisMin);
     const modelos = await EscalaCadastroService.carregarModelos(organizacaoId);
     const ids = new Set(perfis.map((p) => p.usuarioId));
-    const fixos = dto.simulacao ? [] : await this.fixosDoPeriodo(organizacaoId, dto.dataInicio, dto.dataFim, ids, []);
+    const fixos = this.comAdmissao(perfis, dto.dataInicio, dto.dataFim, dto.simulacao ? [] : await this.fixosDoPeriodo(organizacaoId, dto.dataInicio, dto.dataFim, ids, []));
     const anteriores = (await this.diasAnteriores(organizacaoId, dto.dataInicio)).filter((t) => ids.has(t.usuarioId));
-    const turnos = gerarEscala({ inicio: dto.dataInicio, fim: dto.dataFim, perfis, modelos, config, fixos, anteriores });
+    const historicoEspeciais = await this.historicoEspeciais(organizacaoId, dto.dataInicio, config, ids);
+    const turnos = gerarEscala({ inicio: dto.dataInicio, fim: dto.dataFim, perfis, modelos, config, fixos, anteriores, historicoEspeciais });
 
     const nome = dto.nome ?? `${dto.simulacao ? 'Simulação' : 'Escala'} ${fmtData(dto.dataInicio).slice(0, 5)} a ${fmtData(dto.dataFim).slice(0, 5)}`;
     const escala = await AppDataSource.transaction(async (m) => {
@@ -219,9 +259,10 @@ export class EscalaService {
     const modelos = await EscalaCadastroService.carregarModelos(organizacaoId);
     // dias de ausência de período são refeitos a partir do cadastro de ausências (podem ter sido removidos ou mudado)
     const manuais = opcoes.preservarManuais ? atuais.filter((t) => t.origem !== 'AUTO' && ids.has(t.usuarioId) && t.funcao !== MARCA_AUSENCIA_PERIODO) : [];
-    const fixos = escala.simulacao ? manuais : await this.fixosDoPeriodo(organizacaoId, escala.dataInicio, escala.dataFim, ids, manuais);
+    const fixos = this.comAdmissao(perfis, escala.dataInicio, escala.dataFim, escala.simulacao ? manuais : await this.fixosDoPeriodo(organizacaoId, escala.dataInicio, escala.dataFim, ids, manuais));
     const anteriores = (await this.diasAnteriores(organizacaoId, escala.dataInicio)).filter((t) => ids.has(t.usuarioId));
-    const turnos = gerarEscala({ inicio: escala.dataInicio, fim: escala.dataFim, perfis, modelos, config, fixos, anteriores });
+    const historicoEspeciais = await this.historicoEspeciais(organizacaoId, escala.dataInicio, config, ids);
+    const turnos = gerarEscala({ inicio: escala.dataInicio, fim: escala.dataFim, perfis, modelos, config, fixos, anteriores, historicoEspeciais });
 
     await AppDataSource.transaction(async (m) => {
       await m.getRepository(EscalaTurno).delete({ escalaId: id });
@@ -312,12 +353,19 @@ export class EscalaService {
     const { perfis } = await this.colaboradoresDa(organizacaoId, turnos, escala.modeloForcado);
     const conflitos = this.validar(escala, turnos, perfis, config);
     const resumo = resumoDeConflitos(conflitos);
+    const veredito = calcularVeredito(conflitos);
     if (resumo.erros > 0 && !opcoes.confirmarConflitos) {
       throw new AppError(`A escala tem ${resumo.erros} conflito(s) grave(s). Revise ou confirme a publicação mesmo assim.`, 409, {
         codigo: 'CONFLITOS_NA_PUBLICACAO',
         resumo,
+        veredito,
         conflitos: conflitos.filter((c) => c.gravidade === 'ERRO').slice(0, 40),
       });
+    }
+
+    // Publicar com conflito crítico é uma decisão do administrador e precisa ficar explicada no histórico.
+    if (resumo.erros > 0 && (opcoes.motivo ?? '').trim().length < 10) {
+      throw new AppError('Para publicar com conflitos críticos, escreva a justificativa (no mínimo 10 caracteres).', 422, { codigo: 'JUSTIFICATIVA_OBRIGATORIA', resumo, veredito });
     }
 
     // Duas escalas oficiais no mesmo período deixariam o colaborador sem saber qual vale: a anterior é arquivada.
@@ -347,7 +395,7 @@ export class EscalaService {
         escalaId: id,
         versao: novaVersao,
         acao: 'escala.publicada',
-        depois: { resumoConflitos: resumo, confirmouConflitos: resumo.erros > 0 },
+        depois: { resumoConflitos: resumo, confirmouConflitos: resumo.erros > 0, veredito: veredito.status },
         motivo: opcoes.motivo ?? null,
         autorNome: autor.nome,
       });
@@ -454,6 +502,7 @@ export class EscalaService {
       pessoas: d.colaboradores.length,
       horasTrabalhadas: Math.round(totalMin / 6) / 10,
       conflitos: d.resumoConflitos,
+      veredito: d.veredito,
       horasEmFalta: soma('horasEmFalta'),
       horasSemNinguem: soma('horasSemNinguem'),
       pessoaHorasFaltando: soma('pessoaHorasFaltando'),

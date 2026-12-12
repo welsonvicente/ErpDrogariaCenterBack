@@ -1,12 +1,13 @@
 import { In } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { Escala, EscalaHistorico, EscalaTroca, EscalaTurno } from '../models/Escala';
+import { perfilDoDia } from '../utils/escalas/cobertura';
 import { metricasDeCobertura } from '../utils/escalas/metricas';
 import { datasDoPeriodo, diaDaSemana, paraMinutos, segundaDaSemana } from '../utils/escalas/tempo';
 import { ROTULO_SETOR_CURTO, SETORES, Setor, Turno } from '../utils/escalas/tipos';
 import { minutosTrabalhados } from '../utils/escalas/validador';
 import { EscalaCadastroService } from './EscalaCadastroService';
-import { turnoParaUtil } from './EscalaService';
+import { EscalaService, turnoParaUtil } from './EscalaService';
 
 export interface FiltrosRelatorio {
   inicio: string;
@@ -34,6 +35,8 @@ export class EscalaRelatorioService {
     const perfis = await EscalaCadastroService.carregarPerfis(organizacaoId, false);
     const nomes = new Map(perfis.map((p) => [p.usuarioId, p.nome]));
     const nomeDe = (id: string) => nomes.get(id) ?? 'Colaborador';
+    // rodízio: domingos e feriados que cada pessoa já trabalhou ANTES do período (a janela do gerador), para comparar com o período
+    const historicoEspeciais = await EscalaService.historicoEspeciais(organizacaoId, inicio, config);
 
     // filtros: pessoa e setor limitam o que é contado por colaborador; a cobertura sempre usa a escala inteira
     const doFiltro = todos.filter((t) => (!filtros.usuarioId || t.usuarioId === filtros.usuarioId) && (!filtros.setor || t.tipo !== 'TRABALHO' || t.setor === filtros.setor));
@@ -58,6 +61,8 @@ export class EscalaRelatorioService {
           folgas: lista.filter((t) => t.tipo === 'FOLGA').length,
           ausencias: lista.filter((t) => t.tipo === 'AUSENCIA').length,
           domingosTrabalhados: trabalhados.filter((t) => diaDaSemana(t.data) === 0).length,
+          feriadosTrabalhados: trabalhados.filter((t) => diaDaSemana(t.data) !== 0 && perfilDoDia(t.data) === 'domingo').length,
+          especiaisNoHistorico: historicoEspeciais[usuarioId] ?? 0,
           domingosDeFolga: lista.filter((t) => t.tipo !== 'TRABALHO' && diaDaSemana(t.data) === 0).length,
           comoSubstituto: trabalhados.filter((t) => t.funcao === 'SUBSTITUTO').length,
           comoReforco: trabalhados.filter((t) => t.funcao === 'REFORCO').length,

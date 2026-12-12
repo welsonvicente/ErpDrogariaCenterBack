@@ -1,3 +1,4 @@
+import { diaBloqueado, indisponibilidadeQueBate } from './restricoes';
 import { diaFechado, perfilDoDia, faixasDoDia, extraDeReforcoNaHora, horaAberta, minimoNaHora, MINUTOS_POR_SLOT, presencaDosTurnos, PresencaPorSetor, SLOTS_POR_DIA, slotsDeTrabalho } from './cobertura';
 import { datasDoPeriodo, deMinutos, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
 import { minutosTrabalhados } from './validador';
@@ -28,6 +29,11 @@ export interface EntradaGerador {
   fixos: Turno[];
   /** Turnos dos dias imediatamente anteriores ao período, para o descanso e a sequência de dias. */
   anteriores?: Turno[];
+  /**
+   * Quantos domingos e feriados cada pessoa trabalhou no histórico recente (usuarioId → total). É o que mantém o rodízio
+   * justo de um mês para o outro: quem trabalhou mais fica com a folga dos próximos domingos. Ausente = ninguém tem histórico.
+   */
+  historicoEspeciais?: Record<string, number>;
 }
 
 const PESO_FALTA = 1000;
@@ -47,6 +53,10 @@ const CUSTO_MESMO_INICIO = 500;
 const PASSADAS_REFINO = 6;
 /** Custo por meia hora acima da carga contratual da semana. */
 const CUSTO_HORA_EXTRA_POR_MEIA_HORA = 8;
+/** Por domingo/feriado a mais que a média da equipe no histórico: quanto a folga nesses dias fica mais barata para a pessoa. */
+const PESO_RODIZIO = 8;
+/** O histórico pesa no máximo isto (em domingos acima/abaixo da média), para um mês atípico não dominar a decisão. */
+const TETO_RODIZIO = 3;
 /** Entregas no pico vale mais que o balcão: falta de entregador é pedido parado na porta. */
 const PESO_SETOR: Record<Setor, number> = { ENTREGAS: 1.5, WHATSAPP: 1.2, BALCAO: 1 };
 
@@ -144,8 +154,21 @@ export function domingoFixo(config: ConfigEscala): { inicio: number; fim: number
   return { inicio: a.ini, fim: b.fim, pausaIni: a.fim, pausaFim: b.ini, liquido: b.fim - a.ini - (b.ini - a.fim) };
 }
 
-/** Todas as janelas de horário possíveis para a pessoa naquele dia (ainda sem setor). `alvo` é o líquido desejado no dia. */
+/**
+ * Janelas possíveis do dia respeitando o cadastro: sem horários em que a pessoa declarou não ter disponibilidade e,
+ * quando ela tem horário de almoço fixo, preferindo as janelas que o usam (se nenhuma servir, o almoço volta a ser livre
+ * em vez de deixar a pessoa sem escala: a conferência avisa que saiu do combinado).
+ */
 function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[], config: ConfigEscala, alvo: number): Janela[] {
+  const todas = janelasBase(p, data, modelos, config, alvo).filter((j) => !indisponibilidadeQueBate(p, data, j.inicio, j.fim));
+  if (!p.intervaloInicioFixo || perfilDoDia(data) === 'domingo') return todas;
+  const fixa = paraMinutos(p.intervaloInicioFixo);
+  const comAlmocoFixo = todas.filter((j) => j.pausaIni === fixa);
+  return comAlmocoFixo.length > 0 ? comAlmocoFixo : todas;
+}
+
+/** Todas as janelas de horário possíveis para a pessoa naquele dia (ainda sem setor). `alvo` é o líquido desejado no dia. */
+function janelasBase(p: PerfilColaborador, data: string, modelos: ModeloTurno[], config: ConfigEscala, alvo: number): Janela[] {
   const regras = config.regras;
   const faixas = faixasDoDia(config, data).map((f) => ({ ini: paraMinutos(f.inicio), fim: paraMinutos(f.fim) }));
   if (faixas.length === 0) return [];
@@ -232,6 +255,7 @@ function janelasDoDia(p: PerfilColaborador, data: string, modelos: ModeloTurno[]
 }
 
 interface Contexto {
+  historicoEspeciais: Record<string, number>;
   datas: string[];
   config: ConfigEscala;
   perfis: PerfilColaborador[];
@@ -278,6 +302,19 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
   const ultimaFolga = new Map<string, string>();
   for (const t of anteriores) if (t.tipo !== 'TRABALHO' && (!ultimaFolga.has(t.usuarioId) || ultimaFolga.get(t.usuarioId)! < t.data)) ultimaFolga.set(t.usuarioId, t.data);
   const domingosFolgados = new Map<string, number>();
+  /** Folgas em domingo OU feriado neste período (a contagem do rodízio); `domingosFolgados` segue só com domingos, como o custo sempre usou. */
+  const especiaisFolgados = new Map<string, number>();
+  const contarFolga = (id: string, data: string) => {
+    if (diaDaSemana(data) === 0) domingosFolgados.set(id, (domingosFolgados.get(id) ?? 0) + 1);
+    if (perfilDoDia(data) === 'domingo') especiaisFolgados.set(id, (especiaisFolgados.get(id) ?? 0) + 1);
+  };
+  const ehEspecial = (data: string) => perfilDoDia(data) === 'domingo';
+  // Rodízio: quem trabalhou mais domingos/feriados nos últimos meses fica com a folga dos próximos. A média é só de quem
+  // PODE trabalhar nesses dias (quem não trabalha aos domingos não entra na conta, senão puxaria todo mundo para cima).
+  const podemEspeciais = perfis.filter((p) => p.trabalhaDomingo !== false || p.trabalhaFeriado !== false);
+  const historico = (id: string) => ctx.historicoEspeciais[id] ?? 0;
+  const mediaHistorico = podemEspeciais.length > 0 ? podemEspeciais.reduce((acc, p) => acc + historico(p.usuarioId), 0) / podemEspeciais.length : 0;
+  const acimaDaMedia = (id: string) => Math.max(-TETO_RODIZIO, Math.min(TETO_RODIZIO, historico(id) - mediaHistorico));
 
   // fixos que já são folga/ausência
   for (const [chave, t] of fixosPorDia) {
@@ -334,6 +371,7 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
       else if (perfilDoDia(data) === 'domingo') custo -= 14 + 10 * jaFolgam;
     }
     if (dow === 0) custo += 6 * (domingosFolgados.get(usuarioId) ?? 0);
+    if (ehEspecial(data)) custo -= PESO_RODIZIO * acimaDaMedia(usuarioId);
     // o substituto imediato nunca folga no dia em que um entregador está fora (e vice-versa): a loja não pode ficar sem entregador
     if (imediato && entregadores.length > 0) {
       const quemFolga = folga.get(data);
@@ -344,21 +382,27 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
   };
 
   for (const [, diasDaSemana] of semanas) {
-    for (const p of ordenados) {
+    // Em cada semana, quem mais acumulou domingos/feriados (histórico + os já trabalhados neste período) escolhe a folga
+    // primeiro: as folgas de domingo são poucas, e quem escolhe antes fica com elas. A ordem entre grupos (entregadores,
+    // substituto imediato, resto) e setores continua a mesma; o acúmulo só desempata dentro de cada grupo.
+    const comHistorico = Object.keys(ctx.historicoEspeciais).length > 0;
+    const acumulado = (p: PerfilColaborador) => (comHistorico ? historico(p.usuarioId) - (especiaisFolgados.get(p.usuarioId) ?? 0) : 0);
+    const ordemDaSemana = [...ordenados].sort((a, b) => prioridade(a) - prioridade(b) || ordemSetor(a.setorPrincipal) - ordemSetor(b.setorPrincipal) || acumulado(b) - acumulado(a) || a.nome.localeCompare(b.nome, 'pt-BR'));
+    for (const p of ordemDaSemana) {
       if (p.modelo === 'DOZE_TRINTA_SEIS') continue;
       // Folga fixa cadastrada é regra, não preferência: nunca se escala a pessoa nesses dias, mesmo que as fixas passem
       // da cota de folgas da semana (ex.: estagiário que só trabalha seg–sex marca sáb e dom). A cota só decide as
       // folgas que ELA escolhe, e conta as fixas.
       for (const d of diasDaSemana) {
-        if (!p.diasFolga.includes(diaDaSemana(d)) || fixosPorDia.has(chaveDia(p.usuarioId, d)) || folga.get(d)?.has(p.usuarioId) || diaFechado(config, d)) continue;
+        if (!diaBloqueado(p, d) || fixosPorDia.has(chaveDia(p.usuarioId, d)) || folga.get(d)?.has(p.usuarioId) || diaFechado(config, d)) continue;
         if (imediato?.usuarioId === p.usuarioId && entregadores.some((e) => folga.get(d)?.has(e.usuarioId))) continue;
         marcar(d, p.usuarioId);
-        if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
+        contarFolga(p.usuarioId, d);
       }
       const quota = Math.round((folgasPorSemana(p) * diasDaSemana.length) / 7);
       const jaFolga = diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).length;
       // loja fechada num dia que já era folga cadastrada da pessoa: é uma das folgas da semana (não gera uma terceira). Fechar num dia comum de trabalho não conta como folga.
-      const folgaNoFechado = diasDaSemana.filter((d) => diaFechado(config, d) && p.diasFolga.includes(diaDaSemana(d)) && !folga.get(d)?.has(p.usuarioId) && !fixosPorDia.has(chaveDia(p.usuarioId, d))).length;
+      const folgaNoFechado = diasDaSemana.filter((d) => diaFechado(config, d) && diaBloqueado(p, d) && !folga.get(d)?.has(p.usuarioId) && !fixosPorDia.has(chaveDia(p.usuarioId, d))).length;
       let faltam = quota - jaFolga - folgaNoFechado;
       // dia de loja fechada já é dia sem trabalho para todos: a folga da semana continua valendo e vai para um dia aberto
       const livres = diasDaSemana.filter((d) => !fixosPorDia.has(chaveDia(p.usuarioId, d)) && !folga.get(d)?.has(p.usuarioId) && !diaFechado(config, d));
@@ -401,7 +445,7 @@ function planejarFolgas(ctx: Contexto, fixosPorDia: Map<string, Turno>, anterior
         const escolhido = melhor ?? melhorSemRegra;
         for (const d of escolhido?.dias ?? []) {
           marcar(d, p.usuarioId);
-          if (diaDaSemana(d) === 0) domingosFolgados.set(p.usuarioId, (domingosFolgados.get(p.usuarioId) ?? 0) + 1);
+          contarFolga(p.usuarioId, d);
         }
       }
       diasDaSemana.filter((d) => folga.get(d)?.has(p.usuarioId)).forEach((d) => ultimaFolga.set(p.usuarioId, d));
@@ -481,7 +525,7 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
   const perfis = entrada.perfis.filter((p) => p.ativo);
   const datas = datasDoPeriodo(inicio, fim);
   const regras = config.regras;
-  const ctx: Contexto = { datas, config, perfis, modelos };
+  const ctx: Contexto = { datas, config, perfis, modelos, historicoEspeciais: entrada.historicoEspeciais ?? {} };
 
   const fixosPorDia = new Map<string, Turno>();
   for (const t of entrada.fixos) if (t.data >= inicio && t.data <= fim) fixosPorDia.set(chaveDia(t.usuarioId, t.data), t);
@@ -694,7 +738,7 @@ export function gerarEscala(entrada: EntradaGerador): Turno[] {
     for (const p of livres) {
       const c = escolha.get(p.usuarioId);
       if (!c) {
-        resultado.push(turnoDeFolga(p.usuarioId, data, 'Loja fechada neste dia.'));
+        resultado.push(turnoDeFolga(p.usuarioId, data, diaFechado(config, data) ? 'Loja fechada neste dia.' : 'Sem horário disponível: restrições do cadastro.'));
         continue;
       }
       usos.set(`${p.usuarioId}|${c.assinatura}`, (usos.get(`${p.usuarioId}|${c.assinatura}`) ?? 0) + 1);

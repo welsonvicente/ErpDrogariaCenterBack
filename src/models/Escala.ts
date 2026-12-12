@@ -1,5 +1,5 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn, PrimaryGeneratedColumn, Unique, UpdateDateColumn } from 'typeorm';
-import type { ConfigEscala, Conflito, Faixa, ModeloEscala, OrigemTurno, Setor, StatusColaborador, TipoDia } from '../utils/escalas/tipos';
+import type { ConfigEscala, Conflito, Faixa, Indisponibilidade, ModeloEscala, OrigemTurno, Setor, StatusColaborador, TipoDia, Vinculo } from '../utils/escalas/tipos';
 import { Organizacao } from './Organizacao';
 import { Usuario } from './Usuario';
 
@@ -103,6 +103,27 @@ export class EscalaColaborador {
   /** No domingo e no feriado a pessoa pode fazer qualquer horário (não segue o horário fixo desses dias). */
   @Column({ name: 'horario_livre_domingo', default: false })
   horarioLivreDomingo!: boolean;
+
+  /** Antes desta data a pessoa não entra na escala (AAAA-MM-DD). */
+  @Column({ name: 'data_admissao', type: 'date', nullable: true })
+  dataAdmissao!: string | null;
+
+  /** null = não informado (nenhuma conferência de vínculo é feita). */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  vinculo!: Vinculo | null;
+
+  @Column({ name: 'trabalha_domingo', default: true })
+  trabalhaDomingo!: boolean;
+
+  @Column({ name: 'trabalha_feriado', default: true })
+  trabalhaFeriado!: boolean;
+
+  /** Horários em que a pessoa não pode trabalhar (ver utils/escalas/restricoes.ts). */
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  indisponibilidades!: Indisponibilidade[];
+
+  @Column({ name: 'intervalo_inicio_fixo', type: 'varchar', length: 5, nullable: true })
+  intervaloInicioFixo!: string | null;
 
   @Column({ default: true })
   ativo!: boolean;

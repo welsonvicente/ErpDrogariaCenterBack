@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DATA_VALIDA, HORA_VALIDA, dataValida, diferencaDias, paraMinutos } from '../utils/escalas/tempo';
-import { MODELOS_ESCALA, SETORES, STATUS_COLABORADOR, TIPOS_DIA } from '../utils/escalas/tipos';
+import { MODELOS_ESCALA, SETORES, STATUS_COLABORADOR, TIPOS_DIA, VINCULOS } from '../utils/escalas/tipos';
 
 export const idSchema = z.string().uuid('Id inválido.');
 
@@ -50,8 +50,18 @@ export const configEscalaSchema = z.object({
   garantirCobertura: z.boolean().optional(),
   cargaCincoDoisMin: z.number().int().min(20 * 60).max(44 * 60).optional(),
   trocas: z.object({ exigirAceiteColega: z.boolean() }).optional(),
+  rodizioJanelaDias: z.number().int().min(14).max(365).optional(),
 });
 export type ConfigEscalaDTO = z.infer<typeof configEscalaSchema>;
+
+const indisponibilidade = z
+  .object({
+    dias: z.array(diaDaSemana).max(7),
+    inicio: hora,
+    fim: hora,
+    motivo: z.string().trim().max(120).nullable().optional(),
+  })
+  .refine((i) => paraMinutos(i.fim) > paraMinutos(i.inicio), { message: 'O fim da indisponibilidade precisa ser depois do início.', path: ['fim'] });
 
 export const colaboradorEscalaSchema = z
   .object({
@@ -69,6 +79,12 @@ export const colaboradorEscalaSchema = z
     substitutoAtivo: z.boolean(),
     substitutoImediato: z.boolean().default(false),
     horarioLivreDomingo: z.boolean().default(false),
+    dataAdmissao: data.nullable().default(null),
+    vinculo: z.enum(VINCULOS).nullable().default(null),
+    trabalhaDomingo: z.boolean().default(true),
+    trabalhaFeriado: z.boolean().default(true),
+    indisponibilidades: z.array(indisponibilidade).max(14).default([]),
+    intervaloInicioFixo: hora.nullable().default(null),
     ativo: z.boolean(),
     observacoes: z.string().trim().max(500).nullable(),
     status: z.enum(STATUS_COLABORADOR).default('ATIVO'),

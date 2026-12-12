@@ -88,11 +88,25 @@ export interface ConfigEscala {
   trocas?: { exigirAceiteColega: boolean };
   /** Dias em que a loja não abre (feriado, obra, evento…): ninguém é escalado e nenhum setor exige gente. */
   diasFechados?: DiaFechado[];
+  /** Quantos dias para trás o rodízio de domingos e feriados olha (padrão 90). */
+  rodizioJanelaDias?: number;
 }
 
 /** Situação do colaborador: só ATIVO entra nas escalas; as demais tiram a pessoa do gerador. */
 export const STATUS_COLABORADOR = ['ATIVO', 'FERIAS', 'AFASTADO', 'ATESTADO'] as const;
 export type StatusColaborador = (typeof STATUS_COLABORADOR)[number];
+
+/** Tipo de vínculo: informa as particularidades de cada um (estágio e aprendizagem têm regras próprias). */
+export const VINCULOS = ['CLT', 'ESTAGIO', 'APRENDIZ', 'TEMPORARIO', 'OUTRO'] as const;
+export type Vinculo = (typeof VINCULOS)[number];
+
+/** Horário em que a pessoa NÃO pode trabalhar, em certos dias da semana (vazio = todos os dias). */
+export interface Indisponibilidade {
+  dias: number[];
+  inicio: string;
+  fim: string;
+  motivo?: string | null;
+}
 
 export interface PerfilColaborador {
   usuarioId: string;
@@ -122,6 +136,17 @@ export interface PerfilColaborador {
   substitutoImediato?: boolean;
   /** No domingo e no feriado pode fazer qualquer horário dentro do funcionamento (não segue o horário fixo desses dias). */
   horarioLivreDomingo?: boolean;
+  /** Data de admissão (AAAA-MM-DD): antes dela a pessoa não entra na escala. */
+  dataAdmissao?: string | null;
+  vinculo?: Vinculo;
+  /** false = nunca escalar aos domingos (padrão: pode). */
+  trabalhaDomingo?: boolean;
+  /** false = nunca escalar em feriados (padrão: pode). */
+  trabalhaFeriado?: boolean;
+  /** Horários em que não tem disponibilidade (estudo, outro emprego, tratamento…). */
+  indisponibilidades?: Indisponibilidade[];
+  /** Hora em que o intervalo começa todo dia (HH:MM), quando a pessoa tem horário de almoço fixo. */
+  intervaloInicioFixo?: string | null;
   ativo: boolean;
 }
 
@@ -175,6 +200,10 @@ export type TipoConflito =
   | 'SETOR_NAO_HABILITADO'
   | 'COLABORADOR_INATIVO'
   | 'SUBSTITUTO_SEM_COBERTURA'
+  | 'INDISPONIBILIDADE'
+  | 'ANTES_DA_ADMISSAO'
+  | 'VINCULO_INCONSISTENTE'
+  | 'INTERVALO_FORA_DO_CADASTRO'
   | 'EDICAO_MANUAL';
 
 export interface Conflito {

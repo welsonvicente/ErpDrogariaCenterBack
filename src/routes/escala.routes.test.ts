@@ -234,6 +234,38 @@ describe('/api/escalas', () => {
   // ------------------------------------------------------------ publicação
 
   describe('aprovar e publicar', () => {
+    it('mostra o veredito da escala e, publicando com conflito crítico, exige a justificativa', async () => {
+      const { org, token } = await contexto();
+      await montarEquipe(org.id, token, 2, 1); // equipe pequena: cobertura insuficiente garantida
+      const escala = (await gerar(token)).body.escala;
+      const api = chamar(token);
+
+      const detalhe = (await api.get(`/${escala.id}`)).body;
+      expect(detalhe.veredito.status).toBe('NAO_APROVADA');
+      expect(detalhe.veredito.criticos).toBeGreaterThan(0);
+      expect(detalhe.veredito.motivos[0]).toMatchObject({ gravidade: 'ERRO' });
+      expect(detalhe.veredito.explicacao).toMatch(/impedem|impede/);
+
+      // o 409 já traz o veredito, para a tela explicar por que não foi aprovada
+      const bloqueada = await api.post(`/${escala.id}/publicar`, {});
+      expect(bloqueada.body.details.veredito.status).toBe('NAO_APROVADA');
+
+      // confirmar sem explicar não basta
+      const semMotivo = await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true });
+      expect(semMotivo.status).toBe(422);
+      expect(semMotivo.body.details).toMatchObject({ codigo: 'JUSTIFICATIVA_OBRIGATORIA' });
+      const curta = await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true, motivo: 'ok' });
+      expect(curta.status).toBe(422);
+      expect((await api.get(`/${escala.id}`)).body.escala.status).toBe('RASCUNHO');
+
+      const ok = await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true, motivo: 'Semana de férias coletivas, equipe reduzida.' });
+      expect(ok.status).toBe(200);
+      const historico = (await api.get(`/${escala.id}/historico`)).body;
+      const publicacao = historico.find((h: { acao: string }) => h.acao === 'escala.publicada');
+      expect(publicacao.motivo).toBe('Semana de férias coletivas, equipe reduzida.');
+      expect(publicacao.depois.veredito).toBe('NAO_APROVADA');
+    });
+
     it('bloqueia a publicação com conflitos graves, a menos que o gerente confirme', async () => {
       const { org, token } = await contexto();
       await montarEquipe(org.id, token, 2, 1); // equipe pequena: cobertura insuficiente garantida
@@ -261,9 +293,9 @@ describe('/api/escalas', () => {
       await montarEquipe(org.id, token, 2, 1);
       const escala = (await gerar(token)).body.escala;
       const api = chamar(token);
-      await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true });
+      await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
       expect((await api.post(`/${escala.id}/regerar`, {})).status).toBe(409);
-      expect((await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true })).status).toBe(409);
+      expect((await api.post(`/${escala.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' })).status).toBe(409);
       expect((await api.del(`/${escala.id}`)).status).toBe(409);
       expect((await api.post(`/${escala.id}/arquivar`)).body.escala.status).toBe('ARQUIVADA');
       expect((await api.del(`/${escala.id}`)).status).toBe(204);
@@ -274,9 +306,9 @@ describe('/api/escalas', () => {
       await montarEquipe(org.id, token, 2, 1);
       const api = chamar(token);
       const a = (await gerar(token, { nome: 'Escala A' })).body.escala;
-      await api.post(`/${a.id}/publicar`, { confirmarConflitos: true });
+      await api.post(`/${a.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
       const b = (await gerar(token, { nome: 'Escala B' })).body.escala;
-      await api.post(`/${b.id}/publicar`, { confirmarConflitos: true });
+      await api.post(`/${b.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
       expect((await api.get(`/${a.id}`)).body.escala.status).toBe('ARQUIVADA');
       expect((await api.get(`/${b.id}`)).body.escala.status).toBe('PUBLICADA');
     });
@@ -286,7 +318,7 @@ describe('/api/escalas', () => {
       await montarEquipe(org.id, token, 2, 1);
       const sim = (await gerar(token, { simulacao: true })).body.escala;
       expect((await chamar(token).post(`/${sim.id}/aprovar`)).status).toBe(409);
-      expect((await chamar(token).post(`/${sim.id}/publicar`, { confirmarConflitos: true })).status).toBe(409);
+      expect((await chamar(token).post(`/${sim.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' })).status).toBe(409);
     });
 
     it('aprovar muda o status e editar depois volta para rascunho', async () => {
@@ -414,7 +446,7 @@ describe('/api/escalas', () => {
       const api = chamar(token);
       const ids = await montarEquipe(org.id, token, 5, 2);
       const escala = (await gerar(token)).body.escala;
-      await api.post('/' + escala.id + '/publicar', { confirmarConflitos: true });
+      await api.post('/' + escala.id + '/publicar', { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
       const r = await api.post('/ausencias', { usuarioId: ids[0], dataInicio: '2026-12-08', dataFim: '2026-12-09' });
       expect(r.status).toBe(201);
       expect(r.body.reorganizadas).toEqual([]);
@@ -486,7 +518,7 @@ describe('/api/escalas', () => {
       expect((await api.get('/' + rascunho.id)).status).toBe(404);
 
       const publicada = (await gerar(token)).body.escala;
-      await api.post('/' + publicada.id + '/publicar', { confirmarConflitos: true });
+      await api.post('/' + publicada.id + '/publicar', { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
       expect((await api.del('/' + publicada.id)).status).toBe(409);
       expect((await api.post('/' + publicada.id + '/arquivar')).status).toBe(200);
       expect((await api.del('/' + publicada.id)).status).toBe(204);
@@ -533,7 +565,7 @@ describe('/api/escalas', () => {
       const api = chamar(token);
       await montarEquipe(org.id, token, 6, 2);
       const escala = (await gerar(token)).body.escala;
-      await api.post('/' + escala.id + '/publicar', { confirmarConflitos: true });
+      await api.post('/' + escala.id + '/publicar', { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
       const antes = (await api.get('/' + escala.id)).body.turnos as T[];
       const trabalhavam = antes.filter((t) => t.data === '2026-12-10' && t.tipo === 'TRABALHO');
       const outroDia = antes.filter((t) => t.data === '2026-12-11');
@@ -600,7 +632,7 @@ describe('/api/escalas', () => {
     const { org, token } = await contexto();
     await montarEquipe(org.id, token, 2, 1);
     const escala = (await gerar(token)).body.escala;
-    await chamar(token).post(`/${escala.id}/publicar`, { confirmarConflitos: true });
+    await chamar(token).post(`/${escala.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
     const auditoria = await request(app).get('/api/auditoria').set('Authorization', `Bearer ${token}`);
     expect(JSON.stringify(auditoria.body)).toContain('escala.publicada');
   });

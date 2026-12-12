@@ -1,4 +1,5 @@
 import { calcularCobertura, horaAberta, perfilDoDia, slotsDeTrabalho } from './cobertura';
+import { antesDaAdmissao, indisponibilidadeQueBate, motivoDoBloqueio } from './restricoes';
 import { avisosDoModelo, ESTAGIO_MAX_DIA_MIN, ESTAGIO_MAX_SEMANA_MIN } from './modelos';
 import { datasDoPeriodo, diaDaSemana, diferencaDias, paraMinutos, segundaDaSemana, somarDias } from './tempo';
 import { Conflito, ConfigEscala, PerfilColaborador, ROTULO_SETOR_CURTO, SETORES, Turno } from './tipos';
@@ -60,6 +61,14 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
     }
 
     // o modelo escolhido (5x2, 6x1, 12x36…) cabe nas regras trabalhistas? Um aviso por pessoa, sem data.
+    if (perfil?.vinculo && ((perfil.vinculo === 'ESTAGIO') !== (perfil.modelo === 'ESTAGIO'))) {
+      conflitos.push({
+        tipo: 'VINCULO_INCONSISTENTE',
+        gravidade: 'AVISO',
+        usuarioId,
+        mensagem: perfil.vinculo === 'ESTAGIO' ? `${nome} é estagiário(a) no cadastro, mas o modelo de escala não é Estágio: a Lei do Estágio (6h/dia e 30h/semana) não está sendo aplicada.` : `${nome} está no modelo Estágio, mas o vínculo cadastrado é ${perfil.vinculo}: confira o cadastro.`,
+      });
+    }
     if (perfil) {
       for (const mensagem of avisosDoModelo(perfil, regras)) conflitos.push({ tipo: 'MODELO_TRABALHISTA', gravidade: 'AVISO', usuarioId, mensagem });
     }
@@ -143,6 +152,21 @@ export function validarEscala(entrada: EntradaValidacao): Conflito[] {
           data: t.data,
           mensagem: `${nome} chega a ${sequencia} dias seguidos de trabalho em ${dia}, sem folga (máximo ${regras.maxDiasConsecutivos}).`,
         });
+      }
+
+      if (perfil && antesDaAdmissao(perfil, t.data)) {
+        conflitos.push({ tipo: 'ANTES_DA_ADMISSAO', gravidade: 'ERRO', usuarioId, data: t.data, mensagem: `${nome} foi escalado(a) em ${dia}, antes da admissão (${fmtData(perfil.dataAdmissao!)}).` });
+      }
+      if (perfil && !perfil.diasFolga.includes(diaDaSemana(t.data))) {
+        const bloqueio = motivoDoBloqueio(perfil, t.data);
+        if (bloqueio) conflitos.push({ tipo: 'INDISPONIBILIDADE', gravidade: 'ERRO', usuarioId, data: t.data, mensagem: `${nome} foi escalado(a) em ${dia}, mas ${bloqueio}.` });
+      }
+      if (perfil) {
+        const bate = indisponibilidadeQueBate(perfil, t.data, ini, fimT);
+        if (bate) conflitos.push({ tipo: 'INDISPONIBILIDADE', gravidade: 'ERRO', usuarioId, data: t.data, mensagem: `${nome} foi escalado(a) em ${dia} (${t.inicio}–${t.fim}), dentro de um horário em que não tem disponibilidade (${bate.inicio}–${bate.fim}${bate.motivo ? ', ' + bate.motivo : ''}).` });
+      }
+      if (perfil?.intervaloInicioFixo && t.intervaloInicio && t.intervaloInicio !== perfil.intervaloInicioFixo && perfilDoDia(t.data) !== 'domingo') {
+        conflitos.push({ tipo: 'INTERVALO_FORA_DO_CADASTRO', gravidade: 'AVISO', usuarioId, data: t.data, mensagem: `${nome}: o intervalo de ${dia} começa às ${t.intervaloInicio}, e o cadastro combina ${perfil.intervaloInicioFixo}.` });
       }
 
       if (perfil && perfil.diasFolga.includes(diaDaSemana(t.data))) {

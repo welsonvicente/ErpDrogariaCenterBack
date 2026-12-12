@@ -35,7 +35,7 @@ describe('escalas — área do colaborador, trocas, relatórios e exportação',
       pessoas.push({ id: u.id, nome: u.nome, api: com(gerarToken(u)) });
     }
     const escala = (await gerente.post('/gerar', { tipo: 'SEMANAL', dataInicio: INICIO, dataFim: FIM, nome: 'Semana teste' })).body.escala;
-    const publicada = await gerente.post(`/${escala.id}/publicar`, { confirmarConflitos: true });
+    const publicada = await gerente.post(`/${escala.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
     expect(publicada.status).toBe(200);
     const turnos: TurnoJson[] = publicada.body.turnos;
     return { org, admin, gerente, pessoas, escala, turnos };
@@ -183,7 +183,7 @@ describe('escalas — área do colaborador, trocas, relatórios e exportação',
     const lista = (await c.gerente.get('/trocas?status=AGUARDANDO_APROVACAO')).body;
     expect(lista).toHaveLength(2);
     expect(lista[0]).toMatchObject({ solicitanteNome: 'Pessoa 1' });
-    expect((await c.gerente.post(`/trocas/${p1.id}/decidir`, { aprovar: true, confirmarConflitos: true })).body.status).toBe('APROVADA');
+    expect((await c.gerente.post(`/trocas/${p1.id}/decidir`, { aprovar: true, confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' })).body.status).toBe('APROVADA');
     expect(turnoDe(await atual(c), eu.id, t1.data).tipo).toBe('FOLGA');
     const recusada = await c.gerente.post(`/trocas/${p2.id}/decidir`, { aprovar: false, motivo: 'Semana de pico' });
     expect(recusada.body).toMatchObject({ status: 'RECUSADA', decisaoMotivo: 'Semana de pico' });
@@ -202,7 +202,7 @@ describe('escalas — área do colaborador, trocas, relatórios e exportação',
     if (pedido.conflitos.some((x: { gravidade: string }) => x.gravidade === 'ERRO')) {
       expect(sem.status).toBe(409);
       expect(sem.body.details.codigo).toBe('CONFLITOS_NA_TROCA');
-      expect((await c.gerente.post(`/trocas/${pedido.id}/decidir`, { aprovar: true, confirmarConflitos: true })).status).toBe(200);
+      expect((await c.gerente.post(`/trocas/${pedido.id}/decidir`, { aprovar: true, confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' })).status).toBe(200);
     } else {
       expect(sem.status).toBe(200);
     }
@@ -212,11 +212,11 @@ describe('escalas — área do colaborador, trocas, relatórios e exportação',
     const c = await cenario();
     await c.gerente.put(`/colaboradores/${c.admin.id}`, perfilBase);
     const nova = (await c.gerente.post('/gerar', { tipo: 'SEMANAL', dataInicio: somarDias(INICIO, 7), dataFim: somarDias(INICIO, 13) })).body.escala;
-    await c.gerente.post(`/${nova.id}/publicar`, { confirmarConflitos: true });
+    await c.gerente.post(`/${nova.id}/publicar`, { confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
     const turnos = (await c.gerente.get(`/${nova.id}`)).body.turnos as TurnoJson[];
     const meu = turnos.find((t) => t.usuarioId === c.admin.id && t.tipo === 'TRABALHO')!;
     const pedido = (await c.gerente.post('/trocas', { tipo: 'FOLGA', dataOrigem: meu.data, motivo: 'Quero folgar' })).body;
-    expect((await c.gerente.post(`/trocas/${pedido.id}/decidir`, { aprovar: true, confirmarConflitos: true })).status).toBe(403);
+    expect((await c.gerente.post(`/trocas/${pedido.id}/decidir`, { aprovar: true, confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' })).status).toBe(403);
   });
 
   it('uma ausência aprovada vira fixa ao gerar a próxima escala daquele período', async () => {
@@ -224,7 +224,7 @@ describe('escalas — área do colaborador, trocas, relatórios e exportação',
     const turnos = await atual(c);
     const alvo = turnos.find((t) => t.tipo === 'TRABALHO' && t.usuarioId === c.pessoas[2].id)!;
     const pedido = (await c.pessoas[2].api.post('/trocas', { tipo: 'AUSENCIA', dataOrigem: alvo.data, motivo: 'Atestado médico' })).body;
-    await c.gerente.post(`/trocas/${pedido.id}/decidir`, { aprovar: true, confirmarConflitos: true });
+    await c.gerente.post(`/trocas/${pedido.id}/decidir`, { aprovar: true, confirmarConflitos: true, motivo: 'Justificativa de teste para publicar.' });
     expect(turnoDe(await atual(c), c.pessoas[2].id, alvo.data).tipo).toBe('AUSENCIA');
     const rascunho = (await c.gerente.post('/gerar', { tipo: 'SEMANAL', dataInicio: INICIO, dataFim: FIM, nome: 'Outra versão' })).body;
     expect(turnoDe(rascunho.turnos, c.pessoas[2].id, alvo.data).tipo).toBe('AUSENCIA');
