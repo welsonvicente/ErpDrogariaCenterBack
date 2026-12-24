@@ -43,6 +43,8 @@ export interface RecebimentoPaggpix {
   operadorOriginal: '';
   status: 'PAGO';
   valor: number;
+  /** O que a loja recebe, já sem a taxa do PaggPix (null se a API não informar). */
+  valorLiquido: number | null;
   pixId: string;
   raw: string;
 }
@@ -213,6 +215,7 @@ export class PaggpixService {
       operadorOriginal: '',
       status: 'PAGO',
       valor,
+      valorLiquido: item.receivable_value == null || item.receivable_value === '' || !Number.isFinite(Number(item.receivable_value)) ? null : Number(item.receivable_value),
       pixId: item.pix_id,
       raw: `${quando.data}, ${quando.hora} PAGO R$ ${valor.toFixed(2)}`,
     };

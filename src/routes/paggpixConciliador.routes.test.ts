@@ -12,7 +12,7 @@ const CLIENT_ID = 'client-id-de-teste-ABCD';
 const CLIENT_SECRET = 'segredo-de-teste-que-nao-pode-vazar';
 const BASIC_BOM = `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`;
 
-interface Pagamento { pix_id: string; value: string; created: string }
+interface Pagamento { pix_id: string; value: string; created: string; receivable_value?: string }
 const pagamento = (id: string, valor: string, created: string): Pagamento => ({ pix_id: id, value: valor, created });
 
 /** PaggPix de mentira: autenticação Basic, listagem paginada de DONE com filtro de datas, e falhas programáveis. */
@@ -174,7 +174,7 @@ describe('PaggPix no Conciliador', () => {
       paggpix.estado.pagos = [
         pagamento('antes', '9.00', '2026-12-06T02:59:59.000Z'), // 05/12 23:59 em Brasília: fora
         pagamento('a', '10.50', '2026-12-06T03:00:00.000Z'), // 06/12 00:00: dentro
-        pagamento('b', '25.00', '2026-12-06T18:16:07.000Z'),
+        { ...pagamento('b', '25.00', '2026-12-06T18:16:07.000Z'), receivable_value: '24.87' },
         pagamento('c', '7.25', '2026-12-07T02:59:59.000Z'), // 06/12 23:59: dentro
         pagamento('depois', '3.00', '2026-12-07T03:00:00.000Z'), // 07/12 00:00: fora
       ];
@@ -186,6 +186,8 @@ describe('PaggPix no Conciliador', () => {
       expect(res.body.recebimentos[1]).toMatchObject({
         data: '06/12/2026', hora: '15:16:07', status: 'PAGO', valor: 25, tipo: null, semCanal: true, operador: null, operadorOriginal: '', pixId: 'b',
       });
+      // o líquido é o "receivable_value"; sem ele, fica nulo (nunca zero)
+      expect(res.body.recebimentos.map((r: { valorLiquido: number | null }) => r.valorLiquido)).toEqual([null, 24.87, null]);
       // a primeira consulta usa Basic, só DONE e o dia de Brasília inteiro
       expect(paggpix.estado.urls[0]).toContain('status=DONE');
       expect(paggpix.estado.urls[0]).toContain(encodeURIComponent('2026-12-06T03:00:00.000Z'));
