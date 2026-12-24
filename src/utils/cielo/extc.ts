@@ -228,7 +228,8 @@ export async function gerarLinks(
     },
     opcoes.transporte ?? transporteMtls,
   );
-  if (status === 200) {
+  // A Cielo de produção responde 201 (Created) quando gera os links; o manual e a coleção só falam em 200.
+  if (status === 200 || status === 201) {
     const lista = Array.isArray(json.links) ? (json.links as unknown[]) : [];
     return lista.flatMap((item): LinkCielo[] => {
       const l = (item ?? {}) as Record<string, unknown>;

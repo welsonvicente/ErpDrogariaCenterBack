@@ -49,6 +49,8 @@ function criarCieloFalsa(certEsperado: string) {
     hmacAceita: CHAVE_HMAC,
     baixados: [] as string[],
     linksHttp: false,
+    /** A produção responde 201; o manual mostra 200. Os dois valem. */
+    statusLinks: 201,
   };
   const transporte: TransporteCielo = async (req) => {
     estado.pedidos.push(req);
@@ -69,8 +71,8 @@ function criarCieloFalsa(certEsperado: string) {
       const corpo = JSON.parse(req.corpo) as { merchantCode?: string; fileType: number[]; startDate: string };
       if (!corpo.merchantCode) return json(400, { errorCode: '400', errorMessage: 'required key [merchantCode] not found' });
       if (corpo.merchantCode !== MATRIZ) return json(422, { status: 422, reason: 'Erro de validação - Os dados fornecidos não podem ser processados!' });
-      if (estado.semLinks) return json(200, { links: [] });
-      return json(200, { links: corpo.fileType.map((t) => ({ url: `${estado.linksHttp ? 'http' : 'https'}://arquivos.exemplo/${t}`, duration: 15, merchantCode: corpo.merchantCode, fileType: t, generationDate: corpo.startDate })) });
+      if (estado.semLinks) return json(estado.statusLinks, { links: [] });
+      return json(estado.statusLinks, { links: corpo.fileType.map((t) => ({ url: `${estado.linksHttp ? 'http' : 'https'}://arquivos.exemplo/${t}`, duration: 15, merchantCode: corpo.merchantCode, fileType: t, generationDate: corpo.startDate })) });
     }
     return json(404, {});
   };
