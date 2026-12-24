@@ -1,3 +1,4 @@
+import zlib from 'zlib';
 import forge from 'node-forge';
 import request from 'supertest';
 import { AppDataSource } from '../config/data-source';
@@ -5,6 +6,7 @@ import { createApp } from '../app';
 import { CieloExtcConexao } from '../models/CieloExtcConexao';
 import { CieloExtcService } from '../services/CieloExtcService';
 import { assinarCorpo, montarCorpoLinks, RequisicaoCielo, TransporteCielo } from '../utils/cielo/extc';
+import { desempacotarArquivoCielo } from '../utils/cielo/desempacotar';
 import { resetDb } from '../tests/helpers/db';
 import { criarAdmin, criarFuncionario, criarOrganizacao, gerarToken } from '../tests/helpers/factory';
 
@@ -266,6 +268,70 @@ describe('Cielo (API EXTC) no Conciliador', () => {
       expect(r.body.etapas[1].ok).toBe(false);
       expect(r.body.mensagem).toMatch(/chave HMAC/i);
       expect(JSON.stringify(r.body)).not.toContain(CHAVE_HMAC);
+    });
+  });
+
+  describe('vendas para o conciliador', () => {
+    const vendas = (t: string, query: Record<string, string>) => request(app).get('/api/conciliador/cielo/vendas').query(query).set(auth(t));
+
+    it('pede cartão e Pix com 2 dias de folga e devolve o texto dos arquivos', async () => {
+      const { token } = await contexto();
+      const r = await vendas(token, { de: '2026-09-07', ate: '2026-09-08' });
+      expect(r.status).toBe(200);
+      const corpo = JSON.parse(cielo.estado.pedidos.find((p) => p.url === URLS.links)!.corpo);
+      expect(corpo).toMatchObject({ fileType: [3, 16], processType: ['D'], startDate: '2026-09-07', endDate: '2026-09-10' });
+      expect(r.body.arquivos.map((a: { tipo: number; texto: string }) => [a.tipo, a.texto])).toEqual([
+        [3, ARQUIVO_VENDAS],
+        [16, ARQUIVO_PIX],
+      ]);
+    });
+
+    it('não pede além de hoje e recusa período inválido', async () => {
+      const { token } = await contexto();
+      const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      expect((await vendas(token, { de: hoje, ate: hoje })).status).toBe(200);
+      expect(JSON.parse(cielo.estado.pedidos.find((p) => p.url === URLS.links)!.corpo).endDate).toBe(hoje);
+      expect((await vendas(token, { de: '2026-09-08', ate: '2026-09-07' })).status).toBe(422);
+      expect((await vendas(token, { de: '2026-09-01', ate: '2026-09-30' })).status).toBe(422);
+    });
+
+    it('sem a conexão cadastrada não chama a Cielo', async () => {
+      const { token } = await contexto(false);
+      const r = await vendas(token, { de: '2026-09-07', ate: '2026-09-07' });
+      expect(r.status).toBeGreaterThanOrEqual(400);
+      expect(r.status).not.toBe(401);
+      expect(cielo.estado.pedidos).toHaveLength(0);
+    });
+
+    it('abre arquivo em texto, GZIP e ZIP (com e sem compressão)', () => {
+      const texto = Buffer.from(ARQUIVO_VENDAS, 'latin1');
+      const zip = (metodo: 0 | 8) => {
+        const nome = Buffer.from('CIELO03.TXT');
+        const dados = metodo === 8 ? zlib.deflateRawSync(texto) : texto;
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(metodo, 8);
+        local.writeUInt32LE(dados.length, 18);
+        local.writeUInt16LE(nome.length, 26);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(metodo, 10);
+        central.writeUInt32LE(dados.length, 20);
+        central.writeUInt16LE(nome.length, 28);
+        const fim = Buffer.alloc(22);
+        fim.writeUInt32LE(0x06054b50, 0);
+        fim.writeUInt16LE(1, 10);
+        fim.writeUInt32LE(local.length + nome.length + dados.length, 16);
+        return Buffer.concat([local, nome, dados, central, nome, fim]);
+      };
+      expect(desempacotarArquivoCielo(texto)).toEqual([{ nome: '', conteudo: texto }]);
+      expect(desempacotarArquivoCielo(zlib.gzipSync(texto))[0].conteudo.toString('latin1')).toBe(ARQUIVO_VENDAS);
+      for (const metodo of [0, 8] as const) {
+        const [parte] = desempacotarArquivoCielo(zip(metodo));
+        expect(parte.nome).toBe('CIELO03.TXT');
+        expect(parte.conteudo.toString('latin1')).toBe(ARQUIVO_VENDAS);
+      }
+      expect(() => desempacotarArquivoCielo(Buffer.concat([Buffer.from([0x1f, 0x8b, 0x08]), Buffer.from('lixo')]))).toThrow(/compactado/);
     });
   });
 

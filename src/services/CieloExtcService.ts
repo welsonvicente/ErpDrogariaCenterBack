@@ -18,9 +18,12 @@ import {
   TIPOS_ARQUIVO_CIELO,
   TokenCielo,
 } from '../utils/cielo/extc';
+import { desempacotarArquivoCielo } from '../utils/cielo/desempacotar';
 
 /** Maior intervalo por busca (a Cielo recusa períodos "fora da regra"; começamos conservadores). */
 export const MAX_DIAS_CIELO = 31;
+/** Maior período de vendas que o conciliador pede de uma vez (o mesmo do Trier e do PaggPix). */
+export const MAX_DIAS_VENDAS_CIELO = 14;
 const DATA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const AVISO_VENCIMENTO_DIAS = 30;
 
@@ -336,6 +339,38 @@ export class CieloExtcService {
         const conteudo = await this.comTentativas(() => baixarArquivo(link.url, this.opcoes.download));
         arquivos.push({ tipo: link.fileType, nomeDoTipo: NOMES_TIPO_ARQUIVO[link.fileType] ?? `Tipo ${link.fileType}`, geradoEm: link.geradoEm, conteudo });
       }
+      return { de, ate, arquivos };
+    } catch (erro) {
+      if (erro instanceof ErroCielo) throw new AppError(erro.message, 502);
+      throw erro;
+    }
+  }
+
+  /**
+   * Arquivos de VENDAS (cartão e Pix) que cobrem as vendas de `de`..`ate`, já em texto, para o conciliador ler.
+   * O arquivo de um dia costuma ser gerado no dia seguinte, então pede até 2 dias depois de `ate` (sem passar de hoje);
+   * quem chama fica só com as vendas do período.
+   */
+  static async arquivosDeVendas(organizacaoId: string, de: string, ate: string) {
+    const meioDia = (data: string) => (DATA_RE.test(data) ? Date.parse(`${data}T12:00:00Z`) : NaN);
+    const inicio = meioDia(de);
+    const fim = meioDia(ate);
+    if (Number.isNaN(inicio) || Number.isNaN(fim)) throw new AppError('Informe as datas no formato aaaa-mm-dd.', 422);
+    if (fim < inicio) throw new AppError('A data final não pode ser anterior à inicial.', 422);
+    if ((fim - inicio) / 86_400_000 + 1 > MAX_DIAS_VENDAS_CIELO) throw new AppError(`Busque no máximo ${MAX_DIAS_VENDAS_CIELO} dias por vez.`, 422);
+    const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10); // o dia de Brasília
+    if (de > hoje) throw new AppError('A data inicial ainda não chegou.', 422);
+    const comFolga = new Date(fim + 2 * 86_400_000).toISOString().slice(0, 10);
+    const baixados = await this.baixarArquivos(organizacaoId, de, comFolga < hoje ? comFolga : hoje, [TIPOS_ARQUIVO_CIELO.VENDAS, TIPOS_ARQUIVO_CIELO.PIX]);
+    try {
+      const arquivos = baixados.arquivos.flatMap((arquivo) =>
+        desempacotarArquivoCielo(arquivo.conteudo).map((parte) => ({
+          nome: parte.nome || `CIELO${String(arquivo.tipo).padStart(2, '0')} de ${arquivo.geradoEm}`,
+          tipo: arquivo.tipo,
+          geradoEm: arquivo.geradoEm,
+          texto: parte.conteudo.toString('latin1'),
+        })),
+      );
       return { de, ate, arquivos };
     } catch (erro) {
       if (erro instanceof ErroCielo) throw new AppError(erro.message, 502);

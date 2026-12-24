@@ -107,6 +107,12 @@ export class ConciliadorController {
     });
   }
 
+  /** Vendas (cartão e Pix) do período, direto da Cielo — no lugar de enviar o relatório. A tela lê o layout. */
+  static async vendasCielo(req: AuthenticatedRequest, res: Response) {
+    const { de, ate } = periodoTrierSchema.parse(req.query);
+    res.status(200).json(await CieloExtcService.arquivosDeVendas(req.usuario!.organizacaoId, de, ate));
+  }
+
   /** Credenciais do PaggPix: só dizem SE estão configuradas (e o final do Client ID); o segredo nunca volta. */
   static async obterPaggpix(req: AuthenticatedRequest, res: Response) {
     res.status(200).json(await PaggpixService.obterConexao(req.usuario!.organizacaoId));

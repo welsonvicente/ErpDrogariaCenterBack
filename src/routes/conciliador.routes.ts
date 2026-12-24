@@ -25,6 +25,7 @@ router.put('/cielo', asyncHandler(ConciliadorController.salvarCielo));
 router.delete('/cielo', asyncHandler(ConciliadorController.removerCielo));
 router.post('/cielo/testar', asyncHandler(ConciliadorController.testarCielo));
 router.get('/cielo/arquivos/resumo', asyncHandler(ConciliadorController.resumoArquivosCielo));
+router.get('/cielo/vendas', asyncHandler(ConciliadorController.vendasCielo));
 
 router.get('/sessao', asyncHandler(ConciliadorController.obterSessao));
 router.get('/sessao/marca', asyncHandler(ConciliadorController.marcaDaSessao));
