@@ -51,6 +51,9 @@ function criarCieloFalsa(certEsperado: string) {
     hmacAceita: CHAVE_HMAC,
     baixados: [] as string[],
     linksHttp: false,
+    /** Há arquivos reprocessados (processType R)? */
+    temReprocessados: false,
+    falhaReprocessados: false,
     /** A produção responde 201; o manual mostra 200. Os dois valem. */
     statusLinks: 201,
   };
@@ -70,7 +73,11 @@ function criarCieloFalsa(certEsperado: string) {
       if (falha) return json(falha, {});
       if (req.cabecalhos.Authorization !== `Bearer ${estado.tokenAtual}`) return json(401, { status: 401, reason: 'Unauthorized' });
       if (req.cabecalhos['X-Signature'] !== assinarCorpo(estado.hmacAceita, req.corpo)) return json(401, { status: 401, reason: 'Invalid HMAC' });
-      const corpo = JSON.parse(req.corpo) as { merchantCode?: string; fileType: number[]; startDate: string };
+      const corpo = JSON.parse(req.corpo) as { merchantCode?: string; fileType: number[]; processType: string[]; startDate: string };
+      if (corpo.processType.includes('R')) {
+        if (estado.falhaReprocessados) return json(422, { status: 422, reason: 'periodo invalido' });
+        if (!estado.temReprocessados) return json(estado.statusLinks, { links: [] });
+      }
       if (!corpo.merchantCode) return json(400, { errorCode: '400', errorMessage: 'required key [merchantCode] not found' });
       if (corpo.merchantCode !== MATRIZ) return json(422, { status: 422, reason: 'Erro de validação - Os dados fornecidos não podem ser processados!' });
       if (estado.semLinks) return json(estado.statusLinks, { links: [] });
@@ -284,6 +291,32 @@ describe('Cielo (API EXTC) no Conciliador', () => {
         [3, ARQUIVO_VENDAS],
         [16, ARQUIVO_PIX],
       ]);
+    });
+
+    it('pede também os reprocessados, de `de` até hoje, e eles vêm antes dos diários', async () => {
+      const { token } = await contexto();
+      const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      const dias = (n: number) => new Date(Date.parse(`${hoje}T12:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+      cielo.estado.temReprocessados = true;
+      const r = await vendas(token, { de: dias(40), ate: dias(39) });
+      expect(r.status).toBe(200);
+      const pedidos = cielo.estado.pedidos.filter((p) => p.url === URLS.links).map((p) => JSON.parse(p.corpo));
+      expect(pedidos.map((p) => [p.processType[0], p.startDate, p.endDate])).toEqual([
+        ['D', dias(40), dias(37)],
+        ['R', dias(40), dias(10)],
+        ['R', dias(9), hoje],
+      ]);
+      expect(r.body.arquivos.map((a: { geradoEm: string }) => a.geradoEm)).toEqual([dias(40), dias(40), dias(9), dias(9), dias(40), dias(40)]);
+    });
+
+    it('falha só nos reprocessados não derruba a busca quando há arquivos diários', async () => {
+      const { token } = await contexto();
+      cielo.estado.falhaReprocessados = true;
+      const r = await vendas(token, { de: '2026-09-07', ate: '2026-09-07' });
+      expect(r.status).toBe(200);
+      expect(r.body.arquivos).toHaveLength(2);
+      cielo.estado.semLinks = true;
+      expect((await vendas(token, { de: '2026-09-07', ate: '2026-09-07' })).status).toBe(502);
     });
 
     it('não pede além de hoje e recusa período inválido', async () => {

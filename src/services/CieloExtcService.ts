@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { AppDataSource } from '../config/data-source';
+import { logger } from '../config/logger';
 import { CieloExtcConexao } from '../models/CieloExtcConexao';
 import { AppError } from '../utils/AppError';
 import { cifrar, decifrar, segredoFiscal } from '../utils/cifra';
@@ -349,7 +350,8 @@ export class CieloExtcService {
   /**
    * Arquivos de VENDAS (cartão e Pix) que cobrem as vendas de `de`..`ate`, já em texto, para o conciliador ler.
    * O arquivo de um dia costuma ser gerado no dia seguinte, então pede até 2 dias depois de `ate` (sem passar de hoje);
-   * quem chama fica só com as vendas do período.
+   * quem chama fica só com as vendas do período. Os REPROCESSADOS (a Cielo os refaz quando muda o cadastro, por exemplo
+   * ao trocar a matriz) são gerados muito depois, então são pedidos de `de` até hoje e vêm primeiro (são os mais novos).
    */
   static async arquivosDeVendas(organizacaoId: string, de: string, ate: string) {
     const meioDia = (data: string) => (DATA_RE.test(data) ? Date.parse(`${data}T12:00:00Z`) : NaN);
@@ -361,9 +363,24 @@ export class CieloExtcService {
     const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10); // o dia de Brasília
     if (de > hoje) throw new AppError('A data inicial ainda não chegou.', 422);
     const comFolga = new Date(fim + 2 * 86_400_000).toISOString().slice(0, 10);
-    const baixados = await this.baixarArquivos(organizacaoId, de, comFolga < hoje ? comFolga : hoje, [TIPOS_ARQUIVO_CIELO.VENDAS, TIPOS_ARQUIVO_CIELO.PIX]);
+    const tipos = [TIPOS_ARQUIVO_CIELO.VENDAS, TIPOS_ARQUIVO_CIELO.PIX];
+    const diarios = await this.baixarArquivos(organizacaoId, de, comFolga < hoje ? comFolga : hoje, tipos, ['D']);
+    const reprocessados: ArquivoCielo[] = [];
     try {
-      const arquivos = baixados.arquivos.flatMap((arquivo) =>
+      // em janelas, porque cada pedido aceita no máximo MAX_DIAS_CIELO dias
+      const ultimo = meioDia(hoje);
+      const iso = (instante: number) => new Date(instante).toISOString().slice(0, 10);
+      for (let a = inicio; a <= ultimo; a += MAX_DIAS_CIELO * 86_400_000) {
+        const b = Math.min(a + (MAX_DIAS_CIELO - 1) * 86_400_000, ultimo);
+        reprocessados.push(...(await this.baixarArquivos(organizacaoId, iso(a), iso(b), tipos, ['R'])).arquivos);
+      }
+    } catch (erro) {
+      // Com os diários em mãos, uma falha só nos reprocessados não impede a conciliação; sem eles, o erro aparece.
+      if (!diarios.arquivos.length) throw erro;
+      logger.warn('Cielo: não foi possível buscar os arquivos reprocessados', { organizacaoId, erro: erro instanceof Error ? erro.message : String(erro) });
+    }
+    try {
+      const arquivos = [...reprocessados, ...diarios.arquivos].flatMap((arquivo) =>
         desempacotarArquivoCielo(arquivo.conteudo).map((parte) => ({
           nome: parte.nome || `CIELO${String(arquivo.tipo).padStart(2, '0')} de ${arquivo.geradoEm}`,
           tipo: arquivo.tipo,
