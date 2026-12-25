@@ -306,10 +306,11 @@ describe('Cielo (API EXTC) no Conciliador', () => {
       const pedidos = cielo.estado.pedidos.filter((p) => p.url === URLS.links).map((p) => JSON.parse(p.corpo));
       expect(pedidos.map((p) => [p.processType[0], p.startDate, p.endDate])).toEqual([
         ['D', dias(40), dias(37)],
-        ['R', dias(40), dias(10)],
-        ['R', dias(9), hoje],
+        ['R', dias(30), hoje],
+        ['R', dias(61), dias(31)],
+        ['R', dias(70), dias(62)],
       ]);
-      expect(r.body.arquivos.map((a: { geradoEm: string }) => a.geradoEm)).toEqual([dias(40), dias(40), dias(9), dias(9), dias(40), dias(40)]);
+      expect(r.body.arquivos.map((a: { geradoEm: string }) => a.geradoEm)).toEqual([dias(30), dias(30), dias(61), dias(61), dias(70), dias(70), dias(40), dias(40)]);
     });
 
     it('falha só nos reprocessados não derruba a busca quando há arquivos diários', async () => {
@@ -330,7 +331,7 @@ describe('Cielo (API EXTC) no Conciliador', () => {
       cielo.estado.temReprocessados = true;
       const r = await vendas(token, { de: dias(20), ate: dias(19) });
       expect(r.status).toBe(200);
-      expect(r.body.arquivos).toHaveLength(2);
+      expect(r.body.arquivos).toHaveLength(4); // duas janelas de reprocessados (2 tipos cada); a tela tira as repetidas
       cielo.estado.temReprocessados = false;
       const semNada = await vendas(token, { de: dias(20), ate: dias(19) });
       expect(semNada.status).toBe(424);

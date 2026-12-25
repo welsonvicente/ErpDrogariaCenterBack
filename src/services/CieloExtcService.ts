@@ -302,7 +302,8 @@ export class CieloExtcService {
       const ontem = new Date(Date.now() - 27 * 3600_000).toISOString().slice(0, 10); // ontem, no dia de Brasília
       // Até hoje: logo após um cadastro novo (ex.: troca de matriz) a Cielo recusa um período que termine antes dele.
       const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
-      const links = await this.links(organizacaoId, m, ontem, hoje, [TIPOS_ARQUIVO_CIELO.VENDAS], ['D']);
+      // Cartão e Pix: a Cielo recusa o pedido quando ainda não há nenhum arquivo do tipo (matriz recém-cadastrada).
+      const links = await this.links(organizacaoId, m, ontem, hoje, [TIPOS_ARQUIVO_CIELO.VENDAS, TIPOS_ARQUIVO_CIELO.PIX], ['D']);
       etapas.push({ nome: 'Chave HMAC (pedido de links)', ok: true, mensagem: links.length ? `A Cielo gerou ${links.length} link(s) de arquivo para ${ontem}.` : `Assinatura aceita. A Cielo não tem arquivo de vendas para ${ontem} (normal se não houve venda ou se o EDI começou hoje).` });
     } catch (erro) {
       etapas.push({ nome: 'Chave HMAC (pedido de links)', ok: false, mensagem: erro instanceof ErroCielo ? erro.message : 'Falha ao pedir os links.' });
@@ -354,7 +355,9 @@ export class CieloExtcService {
    * Arquivos de VENDAS (cartão e Pix) que cobrem as vendas de `de`..`ate`, já em texto, para o conciliador ler.
    * O arquivo de um dia costuma ser gerado no dia seguinte, então pede até 2 dias depois de `ate` (sem passar de hoje);
    * quem chama fica só com as vendas do período. Os REPROCESSADOS (a Cielo os refaz quando muda o cadastro, por exemplo
-   * ao trocar a matriz) são gerados muito depois, então são pedidos de `de` até hoje e vêm primeiro (são os mais novos).
+   * ao trocar a matriz) vêm num arquivo só para o período todo, que a Cielo só devolve se o pedido começar no primeiro
+   * dia dele (ou antes) e terminar hoje. Por isso são pedidos de 30 dias antes de `de` até hoje, em janelas contadas de
+   * hoje para trás, e vêm primeiro (são os mais novos).
    */
   static async arquivosDeVendas(organizacaoId: string, de: string, ate: string) {
     const meioDia = (data: string) => (DATA_RE.test(data) ? Date.parse(`${data}T12:00:00Z`) : NaN);
@@ -382,8 +385,9 @@ export class CieloExtcService {
     const reprocessados: ArquivoCielo[] = [];
     const ultimo = meioDia(hoje);
     const iso = (instante: number) => new Date(instante).toISOString().slice(0, 10);
-    for (let a = inicio; a <= ultimo; a += MAX_DIAS_CIELO * 86_400_000) {
-      const b = Math.min(a + (MAX_DIAS_CIELO - 1) * 86_400_000, ultimo);
+    const primeiro = inicio - (MAX_DIAS_CIELO - 1) * 86_400_000;
+    for (let b = ultimo; b >= primeiro; b -= MAX_DIAS_CIELO * 86_400_000) {
+      const a = Math.max(b - (MAX_DIAS_CIELO - 1) * 86_400_000, primeiro);
       try {
         reprocessados.push(...(await this.baixarArquivos(organizacaoId, iso(a), iso(b), tipos, ['R'])).arquivos);
       } catch (erro) {
