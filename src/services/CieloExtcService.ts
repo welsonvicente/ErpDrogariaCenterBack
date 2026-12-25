@@ -300,7 +300,9 @@ export class CieloExtcService {
     }
     try {
       const ontem = new Date(Date.now() - 27 * 3600_000).toISOString().slice(0, 10); // ontem, no dia de Brasília
-      const links = await this.links(organizacaoId, m, ontem, ontem, [TIPOS_ARQUIVO_CIELO.VENDAS], ['D']);
+      // Até hoje: logo após um cadastro novo (ex.: troca de matriz) a Cielo recusa um período que termine antes dele.
+      const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      const links = await this.links(organizacaoId, m, ontem, hoje, [TIPOS_ARQUIVO_CIELO.VENDAS], ['D']);
       etapas.push({ nome: 'Chave HMAC (pedido de links)', ok: true, mensagem: links.length ? `A Cielo gerou ${links.length} link(s) de arquivo para ${ontem}.` : `Assinatura aceita. A Cielo não tem arquivo de vendas para ${ontem} (normal se não houve venda ou se o EDI começou hoje).` });
     } catch (erro) {
       etapas.push({ nome: 'Chave HMAC (pedido de links)', ok: false, mensagem: erro instanceof ErroCielo ? erro.message : 'Falha ao pedir os links.' });
@@ -313,7 +315,8 @@ export class CieloExtcService {
 
   /**
    * Pede os links dos arquivos de `de`..`ate` e baixa tudo NA HORA (os links valem poucos minutos). Devolve o conteúdo
-   * cru dos arquivos; a leitura do layout fica para quem chamar. Falha da Cielo vira 502 (a tela trata 401 como sessão expirada).
+   * cru dos arquivos; a leitura do layout fica para quem chamar. Falha da Cielo vira 424: nunca 401 (a tela trata como sessão
+   * expirada) nem 502 (o Cloudflare troca a resposta pela página dele e a mensagem se perde).
    */
   static async baixarArquivos(
     organizacaoId: string,
@@ -342,7 +345,7 @@ export class CieloExtcService {
       }
       return { de, ate, arquivos };
     } catch (erro) {
-      if (erro instanceof ErroCielo) throw new AppError(erro.message, 502);
+      if (erro instanceof ErroCielo) throw new AppError(erro.message, 424, { causa: erro.causa });
       throw erro;
     }
   }
@@ -364,23 +367,33 @@ export class CieloExtcService {
     if (de > hoje) throw new AppError('A data inicial ainda não chegou.', 422);
     const comFolga = new Date(fim + 2 * 86_400_000).toISOString().slice(0, 10);
     const tipos = [TIPOS_ARQUIVO_CIELO.VENDAS, TIPOS_ARQUIVO_CIELO.PIX];
-    const diarios = await this.baixarArquivos(organizacaoId, de, comFolga < hoje ? comFolga : hoje, tipos, ['D']);
-    const reprocessados: ArquivoCielo[] = [];
+    // A primeira falha fica guardada: só aparece se no fim não houver arquivo nenhum.
+    let falha: unknown;
+    let diarios: ArquivoCielo[] = [];
     try {
-      // em janelas, porque cada pedido aceita no máximo MAX_DIAS_CIELO dias
-      const ultimo = meioDia(hoje);
-      const iso = (instante: number) => new Date(instante).toISOString().slice(0, 10);
-      for (let a = inicio; a <= ultimo; a += MAX_DIAS_CIELO * 86_400_000) {
-        const b = Math.min(a + (MAX_DIAS_CIELO - 1) * 86_400_000, ultimo);
-        reprocessados.push(...(await this.baixarArquivos(organizacaoId, iso(a), iso(b), tipos, ['R'])).arquivos);
-      }
+      diarios = (await this.baixarArquivos(organizacaoId, de, comFolga < hoje ? comFolga : hoje, tipos, ['D'])).arquivos;
     } catch (erro) {
-      // Com os diários em mãos, uma falha só nos reprocessados não impede a conciliação; sem eles, o erro aparece.
-      if (!diarios.arquivos.length) throw erro;
-      logger.warn('Cielo: não foi possível buscar os arquivos reprocessados', { organizacaoId, erro: erro instanceof Error ? erro.message : String(erro) });
+      // A Cielo recusa o período dos diários quando ele é anterior ao cadastro atual (matriz nova): os dias antigos só
+      // existem nos reprocessados. Qualquer outra falha (credencial, conexão...) aparece na hora.
+      if (!(erro instanceof AppError && (erro.details as { causa?: string } | undefined)?.causa === 'parametros')) throw erro;
+      falha = erro;
     }
+    // em janelas, porque cada pedido aceita no máximo MAX_DIAS_CIELO dias
+    const reprocessados: ArquivoCielo[] = [];
+    const ultimo = meioDia(hoje);
+    const iso = (instante: number) => new Date(instante).toISOString().slice(0, 10);
+    for (let a = inicio; a <= ultimo; a += MAX_DIAS_CIELO * 86_400_000) {
+      const b = Math.min(a + (MAX_DIAS_CIELO - 1) * 86_400_000, ultimo);
+      try {
+        reprocessados.push(...(await this.baixarArquivos(organizacaoId, iso(a), iso(b), tipos, ['R'])).arquivos);
+      } catch (erro) {
+        falha ??= erro;
+        logger.warn('Cielo: não foi possível buscar os arquivos reprocessados', { organizacaoId, erro: erro instanceof Error ? erro.message : String(erro) });
+      }
+    }
+    if (falha && !diarios.length && !reprocessados.length) throw falha;
     try {
-      const arquivos = [...reprocessados, ...diarios.arquivos].flatMap((arquivo) =>
+      const arquivos = [...reprocessados, ...diarios].flatMap((arquivo) =>
         desempacotarArquivoCielo(arquivo.conteudo).map((parte) => ({
           nome: parte.nome || `CIELO${String(arquivo.tipo).padStart(2, '0')} de ${arquivo.geradoEm}`,
           tipo: arquivo.tipo,
@@ -390,7 +403,7 @@ export class CieloExtcService {
       );
       return { de, ate, arquivos };
     } catch (erro) {
-      if (erro instanceof ErroCielo) throw new AppError(erro.message, 502);
+      if (erro instanceof ErroCielo) throw new AppError(erro.message, 424);
       throw erro;
     }
   }

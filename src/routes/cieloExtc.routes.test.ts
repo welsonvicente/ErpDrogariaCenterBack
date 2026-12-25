@@ -54,6 +54,8 @@ function criarCieloFalsa(certEsperado: string) {
     /** Há arquivos reprocessados (processType R)? */
     temReprocessados: false,
     falhaReprocessados: false,
+    /** Dia do cadastro da matriz: a Cielo recusa (422) pedido diário de um período que termine antes dele. */
+    cadastradaEm: '',
     /** A produção responde 201; o manual mostra 200. Os dois valem. */
     statusLinks: 201,
   };
@@ -73,7 +75,8 @@ function criarCieloFalsa(certEsperado: string) {
       if (falha) return json(falha, {});
       if (req.cabecalhos.Authorization !== `Bearer ${estado.tokenAtual}`) return json(401, { status: 401, reason: 'Unauthorized' });
       if (req.cabecalhos['X-Signature'] !== assinarCorpo(estado.hmacAceita, req.corpo)) return json(401, { status: 401, reason: 'Invalid HMAC' });
-      const corpo = JSON.parse(req.corpo) as { merchantCode?: string; fileType: number[]; processType: string[]; startDate: string };
+      const corpo = JSON.parse(req.corpo) as { merchantCode?: string; fileType: number[]; processType: string[]; startDate: string; endDate: string };
+      if (corpo.processType.includes('D') && corpo.endDate < estado.cadastradaEm) return json(422, { status: 422, reason: 'Erro de validação - Os dados fornecidos não podem ser processados!' });
       if (corpo.processType.includes('R')) {
         if (estado.falhaReprocessados) return json(422, { status: 422, reason: 'periodo invalido' });
         if (!estado.temReprocessados) return json(estado.statusLinks, { links: [] });
@@ -316,7 +319,29 @@ describe('Cielo (API EXTC) no Conciliador', () => {
       expect(r.status).toBe(200);
       expect(r.body.arquivos).toHaveLength(2);
       cielo.estado.semLinks = true;
-      expect((await vendas(token, { de: '2026-09-07', ate: '2026-09-07' })).status).toBe(502);
+      expect((await vendas(token, { de: '2026-09-07', ate: '2026-09-07' })).status).toBe(424);
+    });
+
+    it('dias anteriores ao cadastro da matriz vêm dos reprocessados; sem eles, mostra a recusa da Cielo', async () => {
+      const { token } = await contexto();
+      const hoje = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      const dias = (n: number) => new Date(Date.parse(`${hoje}T12:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+      cielo.estado.cadastradaEm = hoje;
+      cielo.estado.temReprocessados = true;
+      const r = await vendas(token, { de: dias(20), ate: dias(19) });
+      expect(r.status).toBe(200);
+      expect(r.body.arquivos).toHaveLength(2);
+      cielo.estado.temReprocessados = false;
+      const semNada = await vendas(token, { de: dias(20), ate: dias(19) });
+      expect(semNada.status).toBe(424);
+      expect(semNada.body.message).toContain('Erro de validação');
+    });
+
+    it('o teste de conexão pede de ontem até hoje, e passa no dia seguinte ao cadastro', async () => {
+      const { token } = await contexto();
+      cielo.estado.cadastradaEm = new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+      const r = await request(app).post('/api/conciliador/cielo/testar').set(auth(token)).send({});
+      expect(r.body.ok).toBe(true);
     });
 
     it('não pede além de hoje e recusa período inválido', async () => {
@@ -402,31 +427,31 @@ describe('Cielo (API EXTC) no Conciliador', () => {
       expect(cielo.estado.tokensEmitidos).toBe(2);
     });
 
-    it('tenta de novo quando a Cielo falha de passagem (5xx) e vira 502 se não melhora', async () => {
+    it('tenta de novo quando a Cielo falha de passagem (5xx) e vira 424 se não melhora', async () => {
       const { token } = await contexto();
       cielo.estado.falhasLinks = [503];
       expect((await resumo(token, { de: '2026-12-07', ate: '2026-12-07', tipos: '3' })).status).toBe(200);
 
       cielo.estado.falhasLinks = [503, 503, 503];
       const r = await resumo(token, { de: '2026-12-07', ate: '2026-12-07', tipos: '3' });
-      expect(r.status).toBe(502);
+      expect(r.status).toBe(424);
     });
 
-    it('falha da Cielo é 502 (nunca 401, que a tela entende como sessão expirada) e não vaza segredos', async () => {
+    it('falha da Cielo é 424 (nunca 401, que a tela entende como sessão expirada, nem 502, que o Cloudflare engole) e não vaza segredos', async () => {
       const { token } = await contexto();
       cielo.estado.hmacAceita = 'outra-chave';
       const r = await resumo(token);
-      expect(r.status).toBe(502);
+      expect(r.status).toBe(424);
       expect(JSON.stringify(r.body)).not.toContain(CHAVE_HMAC);
     });
 
     it('recusa link de download que não é https e link vencido', async () => {
       const { token } = await contexto();
       cielo.estado.linksHttp = true;
-      expect((await resumo(token, { de: '2026-12-07', ate: '2026-12-07', tipos: '3' })).status).toBe(502);
+      expect((await resumo(token, { de: '2026-12-07', ate: '2026-12-07', tipos: '3' })).status).toBe(424);
       cielo.estado.linksHttp = false;
       const vencido = await resumo(token, { de: '2026-12-07', ate: '2026-12-07', tipos: '4' }); // o servidor de arquivos responde 410 para o tipo 4
-      expect(vencido.status).toBe(502);
+      expect(vencido.status).toBe(424);
       expect(vencido.body.message ?? vencido.body.error).toMatch(/link do arquivo/i);
     });
 
